@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSettings, Signal
-from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
 
 from app.ui.auth import LoginPage, RegistrationPage
 from app.ui.theme import stylesheet, theme
+from app.ui.widgets import FadeStackedWidget
 
 from .wizard import SetupWizard
 
@@ -30,7 +31,7 @@ class OnboardingWindow(QMainWindow):
         root.setObjectName("Root")
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.stack = QStackedWidget()
+        self.stack = FadeStackedWidget()
         self.stack.setObjectName("OnboardingStack")
         layout.addWidget(self.stack)
         self.setCentralWidget(root)

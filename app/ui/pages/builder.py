@@ -5,7 +5,7 @@ from PySide6.QtCore import QPointF, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPlainTextEdit, QStackedWidget, QVBoxLayout, QWidget,
+    QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
 from ..canvas import NodeItem, WorkflowScene, WorkflowView
@@ -13,7 +13,7 @@ from ..icons import node_pixmap
 from ...data.integrations import CATALOG, CATEGORIES
 from ..theme import theme
 from ..widgets import (
-    Chips, EmptyState, IconButton, IconLabel, Toggle, label, divider,
+    Chips, EmptyState, FadeStackedWidget, IconButton, IconLabel, Toggle, label, divider,
 )
 
 
@@ -33,7 +33,7 @@ class BuilderPage(QWidget):
         root.setSpacing(0)
         root.addWidget(self._build_subbar())
 
-        self.stack = QStackedWidget()
+        self.stack = FadeStackedWidget()
         self.stack.addWidget(self._build_editor())
         self.stack.addWidget(EmptyState("list", "Executions for this workflow",
                                         "Runs from this workflow appear here. Open the Executions page for the full history."))
@@ -68,9 +68,9 @@ class BuilderPage(QWidget):
         row.addSpacing(6)
         row.addWidget(IconButton("refresh", "", "icon", 18, "Version history"))
         row.addWidget(IconButton("", "Save"))
-        run_btn = IconButton("play", "Run workflow", "primary", 14)
-        run_btn.clicked.connect(self.run)
-        row.addWidget(run_btn)
+        self.run_button = IconButton("play", "Run workflow", "primary", 14)
+        self.run_button.clicked.connect(self.run)
+        row.addWidget(self.run_button)
         return bar
 
     def _build_editor(self) -> QWidget:
@@ -270,11 +270,14 @@ class BuilderPage(QWidget):
         return order
 
     def run(self):
+        if self.run_button.is_loading:
+            return
         self.scene.reset_states()
         self._queue = self._plan()
         if not self._queue:
             self.log("Nothing to run — add a trigger first")
             return
+        self.run_button.set_loading(True)
         self.log(f"Run started · {len(self._queue)} steps")
         if not self.log_view.isVisible():
             self._toggle_logs()
@@ -294,6 +297,7 @@ class BuilderPage(QWidget):
             self._timer.stop()
             self._current = None
             self.log("Run finished")
+            self.run_button.set_loading(False)
             return
         self._current = self._queue.pop(0)
         self._current.set_state("running")

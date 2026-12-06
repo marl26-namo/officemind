@@ -1,16 +1,19 @@
 """Shared layout for the login and registration screens."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from collections.abc import Callable
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from app.ui.components import AuthFrame, ThemeToggle
 from app.ui.theme import theme
-from app.ui.widgets import IconLabel, LogoMark, label, repolish
+from app.ui.widgets import IconButton, IconLabel, LogoMark, label, repolish
 
 PREVIEW_NOTE = "Preview mode only. No credentials are sent or stored."
 SHOW_ART_FROM_WIDTH = 900
+SUBMISSION_LOADING_MS = 450
 
 
 class AuthPage(QWidget):
@@ -21,6 +24,12 @@ class AuthPage(QWidget):
 
     def __init__(self, note: str = PREVIEW_NOTE):
         super().__init__()
+        self._pending_submission: Callable[[], None] | None = None
+        self._submission_button: IconButton | None = None
+        self._submission_timer = QTimer(self)
+        self._submission_timer.setSingleShot(True)
+        self._submission_timer.timeout.connect(self._finish_submission)
+
         form_panel = QWidget()
         panel = QVBoxLayout(form_panel)
         panel.setContentsMargins(48, 26, 48, 22)
@@ -91,6 +100,24 @@ class AuthPage(QWidget):
         message.setProperty("role", "error" if error else "muted")
         repolish(message)
         message.show()
+
+    def start_submission(self, button: IconButton, callback: Callable[[], None]) -> None:
+        if self._submission_timer.isActive():
+            return
+        self._submission_button = button
+        self._pending_submission = callback
+        button.set_loading(True)
+        self._submission_timer.start(SUBMISSION_LOADING_MS)
+
+    def _finish_submission(self) -> None:
+        button = self._submission_button
+        callback = self._pending_submission
+        self._submission_button = None
+        self._pending_submission = None
+        if button is not None:
+            button.set_loading(False)
+        if callback is not None:
+            callback()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

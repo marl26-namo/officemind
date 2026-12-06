@@ -11,6 +11,7 @@ from app.ui.theme import stylesheet, theme
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("OfficeMind")
+    app.setApplicationDisplayName("OfficeMind")
     app.setWindowIcon(app_icon())
     app.setStyleSheet(stylesheet(theme.t))
 
@@ -21,7 +22,7 @@ def main() -> int:
         dashboard = MainWindow()
         workspace_name = workspace.get("name")
         if workspace_name:
-            dashboard.setWindowTitle(f"OfficeMind AI - {workspace_name}")
+            dashboard.setWindowTitle(f"OfficeMind - {workspace_name}")
         dashboard_windows.append(dashboard)
         dashboard.show()
         onboarding.hide()

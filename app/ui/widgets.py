@@ -1,11 +1,12 @@
 """Reusable themed widgets: cards, badges, buttons, toggle, charts, chips."""
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF,
+    QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen,
+    QPixmap, QPolygonF,
 )
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+    QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .icons import icon, pixmap
@@ -43,6 +44,51 @@ def scrolled(widget: QWidget) -> QScrollArea:
     sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     sa.setWidget(widget)
     return sa
+
+
+class FadeStackedWidget(QStackedWidget):
+    """Fade each newly selected page into view."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._transition_animation: QPropertyAnimation | None = None
+        self._transition_effect: QGraphicsOpacityEffect | None = None
+        self._transition_widget: QWidget | None = None
+        self.currentChanged.connect(self._fade_current)
+
+    def _fade_current(self, index: int):
+        self._clear_transition()
+        widget = self.widget(index)
+        if widget is None:
+            return
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0)
+        widget.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(180)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.finished.connect(lambda: self._finish_transition(animation))
+        self._transition_effect = effect
+        self._transition_widget = widget
+        self._transition_animation = animation
+        animation.start()
+
+    def _clear_transition(self):
+        if self._transition_animation is not None:
+            self._transition_animation.stop()
+            self._transition_animation.deleteLater()
+        if (self._transition_widget is not None
+                and self._transition_widget.graphicsEffect() is self._transition_effect):
+            self._transition_widget.setGraphicsEffect(None)
+        self._transition_animation = None
+        self._transition_effect = None
+        self._transition_widget = None
+
+    def _finish_transition(self, animation: QPropertyAnimation):
+        if self._transition_animation is not animation:
+            return
+        self._clear_transition()
 
 
 def section_title(title: str, sub: str = "") -> QWidget:
@@ -100,6 +146,13 @@ class IconButton(QPushButton):
     def __init__(self, name: str = "", text: str = "", variant: str = "", size: int = 16, tooltip: str = ""):
         super().__init__(text)
         self.icon_name, self.icon_size = name, size
+        self._loading = False
+        self._loading_angle = 0
+        self._loading_was_enabled = True
+        self._loading_accessible_description = ""
+        self._loading_timer = QTimer(self)
+        self._loading_timer.setInterval(40)
+        self._loading_timer.timeout.connect(self._advance_loading)
         if variant:
             self.setProperty("variant", variant)
         if tooltip:
@@ -107,6 +160,48 @@ class IconButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setIconSize(QSize(size, size))
         self.refresh_theme()
+
+    @property
+    def is_loading(self) -> bool:
+        return self._loading
+
+    def set_loading(self, loading: bool):
+        if loading == self._loading:
+            return
+        if loading:
+            self._loading = True
+            self._loading_angle = 0
+            self._loading_was_enabled = self.isEnabled()
+            self._loading_accessible_description = self.accessibleDescription()
+            self.setAccessibleDescription("Loading")
+            self.setEnabled(False)
+            self._loading_timer.start()
+            self._update_loading_icon()
+            return
+        self._loading = False
+        self._loading_timer.stop()
+        self.setAccessibleDescription(self._loading_accessible_description)
+        self.setEnabled(self._loading_was_enabled)
+        self.refresh_theme()
+
+    def _advance_loading(self):
+        self._loading_angle = (self._loading_angle + 30) % 360
+        self._update_loading_icon()
+
+    def _update_loading_icon(self):
+        size = max(14, min(18, self.icon_size))
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(self._color()), 2))
+        painter.drawArc(
+            QRectF(2, 2, size - 4, size - 4),
+            self._loading_angle * 16,
+            275 * 16,
+        )
+        painter.end()
+        self.setIcon(QIcon(pixmap))
 
     def _color(self) -> str:
         v = self.property("variant")
@@ -121,6 +216,9 @@ class IconButton(QPushButton):
         return theme["text2"]
 
     def refresh_theme(self):
+        if self._loading:
+            self._update_loading_icon()
+            return
         if self.icon_name:
             self.setIcon(icon(self.icon_name, self._color(), self.icon_size))
 
@@ -135,7 +233,9 @@ class NavButton(IconButton):
 
     def set_collapsed(self, collapsed: bool):
         self.setText("" if collapsed else self.full_text)
+        self.setProperty("collapsed", collapsed)
         self.setToolTip(self.full_text if collapsed else "")
+        repolish(self)
 
 
 class Toggle(QCheckBox):

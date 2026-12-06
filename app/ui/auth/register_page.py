@@ -82,4 +82,10 @@ class RegistrationPage(AuthPage):
             self._fail(self.confirm_field, "The passwords do not match.")
         else:
             self.message.hide()
-            self.registered.emit(name, email)
+            self.full_name.setEnabled(False)
+            self.email.setEnabled(False)
+            self.password.setEnabled(False)
+            self.confirm_password.setEnabled(False)
+            self.login_button.setEnabled(False)
+            self.start_submission(
+                self.submit_button, lambda: self.registered.emit(name, email))

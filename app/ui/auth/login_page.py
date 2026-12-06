@@ -76,7 +76,12 @@ class LoginPage(AuthPage):
             self.password.setFocus()
             return
         self.message.hide()
-        self.authenticated.emit(email)
+        self.email.setEnabled(False)
+        self.password.setEnabled(False)
+        self.forgot_button.setEnabled(False)
+        self.register_button.setEnabled(False)
+        self.start_submission(
+            self.submit_button, lambda: self.authenticated.emit(email))
 
     def _show_mock_reset(self):
         self.show_message(

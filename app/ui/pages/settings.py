@@ -3,7 +3,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QProgressBar, QStackedWidget, QVBoxLayout, QWidget,
+    QMessageBox, QProgressBar, QVBoxLayout, QWidget,
 )
 
 from ...services.credentials import delete_provider_key, save_provider_key
@@ -15,7 +15,8 @@ from .plugin_manager import PluginManagerPage
 from .packages import FilePackagesPage
 from ..theme import DARK, LIGHT, theme
 from ..widgets import (
-    Avatar, Badge, Card, IconButton, NavButton, PageHeader, Toggle, divider,
+    Avatar, Badge, Card, FadeStackedWidget, IconButton, NavButton, PageHeader,
+    Toggle, divider,
     label, scrolled,
 )
 
@@ -112,7 +113,7 @@ class SettingsPage(QWidget):
         nav_layout = QVBoxLayout(self.navigation)
         nav_layout.setContentsMargins(0, 0, 0, 0)
         nav_layout.setSpacing(6)
-        self.stack = QStackedWidget()
+        self.stack = FadeStackedWidget()
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons = {}

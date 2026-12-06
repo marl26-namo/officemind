@@ -5,11 +5,11 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QProgressBar, QPushButton, QScrollArea,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget,
 )
 
 from app.ui.theme import theme
-from app.ui.widgets import IconButton, divider, label
+from app.ui.widgets import FadeStackedWidget, IconButton, divider, label
 
 from .sidebar import StepperSidebar
 from .steps import build_steps
@@ -118,7 +118,7 @@ class SetupWizard(QWidget):
         column.addWidget(self.tabs_divider)
         column.addSpacing(22)
 
-        self.stack = QStackedWidget()
+        self.stack = FadeStackedWidget()
         for step in self.steps:
             for widget in step.all_widgets():
                 self.stack.addWidget(widget)

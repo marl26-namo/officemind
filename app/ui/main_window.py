@@ -3,7 +3,7 @@ from PySide6.QtCore import QElapsedTimer, QPoint, QSettings, QRectF, QTimer, Qt,
 from PySide6.QtGui import QAction, QColor, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QMainWindow,
-    QMenu, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QMenu, QScrollArea, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .icons import app_icon, icon
@@ -16,7 +16,7 @@ from .pages.logs import LogsPage
 from .pages.marketplace import MarketplacePage
 from .pages.settings import SettingsPage
 from .theme import stylesheet, theme
-from .widgets import Avatar, IconButton, LogoMark, NavButton, label
+from .widgets import Avatar, FadeStackedWidget, IconButton, LogoMark, NavButton, label
 
 NAV = [
     ("WORKSPACE", [("dashboard", "Overview", "grid"),
@@ -153,7 +153,7 @@ class StartupLoader(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("OfficeMind AI")
+        self.setWindowTitle("OfficeMind")
         self.setWindowIcon(app_icon())
         self.resize(1440, 900)
         self.setMinimumSize(980, 620)
@@ -173,7 +173,7 @@ class MainWindow(QMainWindow):
         h.setSpacing(0)
 
         self.pages: dict[str, QWidget] = {}
-        self.stack = QStackedWidget()
+        self.stack = FadeStackedWidget()
         for key, cls in [("dashboard", DashboardPage), ("builder", BuilderPage),
                          ("assistant", AssistantPage), ("agents", AgentsPage),
                          ("marketplace", MarketplacePage), ("email", EmailPage),
@@ -307,7 +307,8 @@ class MainWindow(QMainWindow):
             b.set_collapsed(c)
         self.settings_back_button.set_collapsed(c)
         self.collapse_btn.setFixedSize(26 if c else 32, 26 if c else 32)
-        self.logo_mark.setVisible(not c)
+        self.logo_mark.setFixedSize(24 if c else 34, 24 if c else 34)
+        self.logo_mark.setVisible(True)
         self.brand_text.setVisible(not c)
         for w in self.captions:
             w.setVisible(not c)

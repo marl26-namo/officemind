@@ -1,4 +1,4 @@
-# OfficeMind AI (PySide6)
+# OfficeMind (PySide6)
 
 Professional desktop automation and AI assistant built with PySide6. Light and dark themes, built-in vector icons.
 The AI Agents page lets you create role-based agents (such as Designer, HR, and

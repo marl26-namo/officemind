@@ -4,6 +4,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
 
 from app.ui.auth.validation import is_valid_email, password_score
 from app.ui.onboarding import OnboardingWindow
@@ -25,7 +26,8 @@ class OnboardingTestCase(unittest.TestCase):
     def sign_in(self, email="alex@example.com"):
         self.window.login.email.setText(email)
         self.window.login.password.setText("demo")
-        self.window.login._submit()
+        self.window.login.submit_button.click()
+        QTest.qWait(500)
         return self.window.setup
 
 
@@ -49,7 +51,10 @@ class AuthTests(OnboardingTestCase):
         self.assertEqual(login.message.text(), "Enter your password to continue.")
 
         login.password.setText("demo")
-        login._submit()
+        login.submit_button.click()
+        self.assertTrue(login.submit_button.is_loading)
+        self.assertEqual(self.window.current_page, "login")
+        QTest.qWait(500)
         self.assertEqual(self.window.current_page, "setup")
         self.assertEqual(self.window.setup.user_email, "alex@example.com")
 
@@ -69,6 +74,7 @@ class AuthTests(OnboardingTestCase):
     def test_registration_validates_and_opens_setup(self):
         self.window.login.register_button.click()
         self.assertEqual(self.window.current_page, "registration")
+        self.assertIsNotNone(self.window.registration.graphicsEffect())
         page = self.window.registration
         page.full_name.setText("Alex Morgan")
         page.email.setText("alex@example.com")
@@ -79,7 +85,10 @@ class AuthTests(OnboardingTestCase):
         self.assertEqual(self.window.current_page, "registration")
 
         page.confirm_password.setText("correct horse")
-        page._submit()
+        page.submit_button.click()
+        self.assertTrue(page.submit_button.is_loading)
+        self.assertEqual(self.window.current_page, "registration")
+        QTest.qWait(500)
         self.assertEqual(self.window.current_page, "setup")
         self.assertEqual(self.window.setup.user_name, "Alex Morgan")
 
@@ -152,7 +161,8 @@ class SetupWizardTests(OnboardingTestCase):
         page.email.setText("alex@example.com")
         page.password.setText("correct horse")
         page.confirm_password.setText("correct horse")
-        page._submit()
+        page.submit_button.click()
+        QTest.qWait(500)
         wizard = self.window.setup
 
         wizard.steps[0].organization_button.click()

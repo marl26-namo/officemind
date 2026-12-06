@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 
 from app.ui.main_window import MainWindow
 from app.ui.icons import APP_ICON_PATH, BRAND_DIR
+from app.ui.widgets import IconButton
 
 
 class SidebarTests(unittest.TestCase):
@@ -40,6 +41,28 @@ class SidebarTests(unittest.TestCase):
         self.assertFalse(self.window._collapsed)
         self.assertEqual(self.window.sidebar.width(), 240)
 
+    def test_collapsed_sidebar_shows_centered_icons_without_labels(self):
+        self.window._set_sidebar_collapsed(True)
+        self.assertTrue(self.window.logo_mark.isVisible())
+        self.assertEqual(self.window.logo_mark.size().width(), 24)
+        for button in self.window.nav_buttons.values():
+            self.assertEqual(button.text(), "")
+            self.assertFalse(button.icon().isNull())
+            self.assertTrue(button.property("collapsed"))
+            self.assertEqual(button.toolTip(), button.full_text)
+        self.assertEqual(self.window.settings_back_button.text(), "")
+        self.assertFalse(self.window.settings_back_button.icon().isNull())
+
+        self.window._set_sidebar_collapsed(False)
+        self.assertEqual(self.window.logo_mark.size().width(), 34)
+        for button in self.window.nav_buttons.values():
+            self.assertEqual(button.text(), button.full_text)
+            self.assertFalse(button.property("collapsed"))
+
+    def test_main_window_uses_officemind_branding(self):
+        self.assertEqual(self.window.windowTitle(), "OfficeMind")
+        self.assertFalse(self.window.windowIcon().isNull())
+
     def test_settings_is_pinned_and_profile_is_removed(self):
         self.assertNotIn("user_text", self.window.__dict__)
         self.assertEqual(self.window.nav_buttons["settings"].icon_name, "gear")
@@ -48,6 +71,23 @@ class SidebarTests(unittest.TestCase):
             widget.text() for widget in self.window.sidebar.findChildren(QLabel)
         ]
         self.assertNotIn("Alex M.", sidebar_labels)
+
+    def test_page_navigation_uses_fade_transition(self):
+        self.window.go("builder")
+        self.assertIs(self.window.stack.currentWidget(), self.window.pages["builder"])
+        self.assertIsNotNone(self.window.pages["builder"].graphicsEffect())
+
+    def test_loading_button_disables_and_restores_itself(self):
+        button = IconButton("play", "Run workflow", "primary")
+        button.set_loading(True)
+        self.assertTrue(button.is_loading)
+        self.assertFalse(button.isEnabled())
+        self.assertFalse(button.icon().isNull())
+
+        button.set_loading(False)
+        self.assertFalse(button.is_loading)
+        self.assertTrue(button.isEnabled())
+        self.assertEqual(button.icon_name, "play")
 
     def test_profile_avatar_opens_logout_menu_and_logout_closes_window(self):
         QTest.mouseClick(self.window.profile_avatar, Qt.MouseButton.LeftButton)

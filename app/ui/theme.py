@@ -161,6 +161,7 @@ QPushButton#NavButton {{
     background: transparent; border: none; border-radius: 9px; padding: 9px 12px;
     text-align: left; color: {t['text2']}; font-weight: 500;
 }}
+QPushButton#NavButton[collapsed="true"] {{ padding-left: 0px; padding-right: 0px; text-align: center; }}
 QPushButton#NavButton:hover {{ background: {t['surface2']}; color: {t['text']}; }}
 QPushButton#NavButton:checked {{ background: {t['accent_soft']}; color: {t['accent']}; font-weight: 600; }}
 QPushButton[variant="outline"] {{

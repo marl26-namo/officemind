@@ -216,7 +216,7 @@ class AssistantPage(QWidget):
         self._worker.failed.connect(self._reply_error)
         self._worker.finished.connect(self._worker_finished)
         self.input.setEnabled(False)
-        self.send_button.setEnabled(False)
+        self.send_button.set_loading(True)
         self.provider.setEnabled(False)
         self._worker.start()
         QTimer.singleShot(80, self._to_bottom)
@@ -232,7 +232,7 @@ class AssistantPage(QWidget):
 
     def _worker_finished(self):
         self.input.setEnabled(True)
-        self.send_button.setEnabled(True)
+        self.send_button.set_loading(False)
         self.provider.setEnabled(True)
         self._worker = None
 
