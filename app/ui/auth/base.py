@@ -47,7 +47,7 @@ class AuthPage(QWidget):
 
         self.content = QWidget()
         self.content.setMaximumWidth(400)
-        self.content.setMinimumWidth(300)
+        self.content.setMinimumWidth(0)
         self.body = QVBoxLayout(self.content)
         self.body.setContentsMargins(0, 18, 0, 18)
         self.body.setSpacing(14)
@@ -75,7 +75,7 @@ class AuthPage(QWidget):
 
         self.frame = AuthFrame(scroll)
         self.frame.setMaximumSize(1180, 780)
-        self.frame.setMinimumHeight(560)
+        self.frame.setMinimumHeight(420)
 
         column = QVBoxLayout(self)
         column.setContentsMargins(28, 24, 28, 24)

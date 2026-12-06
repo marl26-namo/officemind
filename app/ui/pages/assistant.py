@@ -121,6 +121,7 @@ class AssistantPage(QWidget):
         side = QFrame(objectName="SidePanel")
         side.setStyleSheet("QFrame#SidePanel { border-left: none; border-right: 1px solid transparent; }")
         side.setFixedWidth(270)
+        self.history_panel = side
         sc = QVBoxLayout(side)
         sc.setContentsMargins(14, 16, 14, 14)
         sc.setSpacing(10)
@@ -140,6 +141,7 @@ class AssistantPage(QWidget):
         main.setSpacing(0)
         top = QHBoxLayout()
         top.setContentsMargins(28, 16, 28, 12)
+        self.chat_header = top
         top.addWidget(IconLabel("sparkles", 20, "accent"))
         top.addWidget(label("Invoice approval flow", "h2"))
         top.addWidget(Badge("Draft", "neutral"))
@@ -170,11 +172,14 @@ class AssistantPage(QWidget):
         dc = QVBoxLayout(dock)
         dc.setContentsMargins(28, 0, 28, 20)
         dc.setSpacing(10)
+        self.composer_layout = dc
         chips = QHBoxLayout()
         chips.setSpacing(8)
+        self.suggestion_buttons = []
         for s in SUGGESTIONS[:3]:
             b = IconButton("", s, "chip")
             b.clicked.connect(lambda _=False, t=s: self.input.setText(t))
+            self.suggestion_buttons.append(b)
             chips.addWidget(b)
         chips.addStretch()
         dc.addLayout(chips)
@@ -200,6 +205,24 @@ class AssistantPage(QWidget):
         wrap = QWidget()
         wrap.setLayout(main)
         row.addWidget(wrap, 1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_responsive_layout()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_responsive_layout()
+
+    def _update_responsive_layout(self):
+        compact = self.width() < 900
+        self.history_panel.setVisible(not compact)
+        for button in self.suggestion_buttons:
+            button.setVisible(not compact)
+        margin = 14 if compact else 28
+        self.chat_header.setContentsMargins(margin, 16, margin, 12)
+        self.msgs.setContentsMargins(margin, 22, margin, 22)
+        self.composer_layout.setContentsMargins(margin, 0, margin, 20)
 
     def _add(self, who: str, text: str):
         self.msgs.addWidget(message_row(who, Bubble(who, text)))

@@ -64,6 +64,7 @@ class EmailPage(QWidget):
         folders = QFrame(objectName="SidePanel")
         folders.setStyleSheet("QFrame#SidePanel { border-left: none; }")
         folders.setFixedWidth(220)
+        self.folders = folders
         fc = QVBoxLayout(folders)
         fc.setContentsMargins(14, 16, 14, 14)
         fc.setSpacing(6)
@@ -98,7 +99,9 @@ class EmailPage(QWidget):
         mid.addWidget(self.list, 1)
         wrap = QWidget()
         wrap.setLayout(mid)
-        wrap.setFixedWidth(400)
+        wrap.setMinimumWidth(240)
+        wrap.setMaximumWidth(400)
+        self.message_list = wrap
         row.addWidget(wrap)
         row.addWidget(divider(True))
 
@@ -156,6 +159,23 @@ class EmailPage(QWidget):
         row.addWidget(scrolled(inner), 1)
 
         self.list.setCurrentRow(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_responsive_layout()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_responsive_layout()
+
+    def _update_responsive_layout(self):
+        show_folders = self.width() >= 1000
+        self.folders.setVisible(show_folders)
+        available = self.width() - (220 if show_folders else 0)
+        self.message_list.setFixedWidth(max(240, min(400, int(available * 0.4))))
+        margins = 16 if self.width() < 1000 else 32
+        self.body.parentWidget().layout().setContentsMargins(
+            margins, 24, margins, 24)
 
     def _show(self, i: int):
         if i < 0:

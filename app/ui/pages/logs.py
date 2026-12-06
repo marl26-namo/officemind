@@ -2,8 +2,9 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QTableWidget,
-    QTableWidgetItem, QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractItemView, QBoxLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QScrollArea, QTableWidget, QTableWidgetItem, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from ..icons import node_pixmap
@@ -47,7 +48,13 @@ class ElidedLabel(QLabel):
 class LogsPage(QWidget):
     def __init__(self):
         super().__init__()
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        root = QVBoxLayout(content)
         root.setContentsMargins(32, 28, 32, 24)
         root.setSpacing(16)
         head = PageHeader("Executions", "Every run across all workflows, with step-by-step detail.")
@@ -56,9 +63,11 @@ class LogsPage(QWidget):
         root.addWidget(head)
 
         bar = QHBoxLayout()
+        self.filter_bar = bar
         bar.setSpacing(12)
         self.search = QLineEdit(placeholderText="Search workflow or run id…")
-        self.search.setFixedWidth(280)
+        self.search.setMinimumWidth(140)
+        self.search.setMaximumWidth(280)
         self.search.textChanged.connect(self._filter)
         bar.addWidget(self.search)
         self.chips = Chips(["All", "Success", "Failed", "Running", "Waiting"], "All")
@@ -68,6 +77,7 @@ class LogsPage(QWidget):
         root.addLayout(bar)
 
         row = QHBoxLayout()
+        self.row_layout = row
         row.setSpacing(16)
         card = Card(0, 0)
         self.table = self._build_table()
@@ -75,7 +85,7 @@ class LogsPage(QWidget):
         row.addWidget(card, 1)
 
         self.detail = Card(18, 10)
-        self.detail.setFixedWidth(340)
+        self.detail.setMinimumWidth(240)
         self.d_title = label("", "h2")
         self.d_meta = label("", "caption")
         self.d_badge = Badge("", "ok")
@@ -98,6 +108,36 @@ class LogsPage(QWidget):
         self.table.currentCellChanged.connect(lambda r, *_: self._show(r))
         self.table.selectRow(0)
         self._show(0)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        self.content_scroll = scroll
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_responsive_layout()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_responsive_layout()
+
+    def _update_responsive_layout(self):
+        compact = self.width() < 960
+        self.row_layout.setDirection(
+            QBoxLayout.Direction.TopToBottom if compact
+            else QBoxLayout.Direction.LeftToRight)
+        self.detail.setMinimumWidth(0 if compact else 240)
+        self.detail.setMaximumWidth(16777215 if compact else 340)
+        self.filter_bar.setDirection(
+            QBoxLayout.Direction.TopToBottom if self.width() < 820
+            else QBoxLayout.Direction.LeftToRight)
+        self.search.setFixedWidth(
+            max(140, min(280, self.width() - 760 if not compact else self.width() - 80)))
+        if compact:
+            for column, width in ((0, 76), (2, 38), (3, 92), (4, 62), (5, 64)):
+                self.table.setColumnWidth(column, width)
+        else:
+            for column, width in ((0, 88), (2, 128), (3, 128), (4, 82), (5, 74)):
+                self.table.setColumnWidth(column, width)
 
     def _build_table(self) -> QTableWidget:
         heads = ["Status", "Workflow", "Trigger", "Started", "Duration", "Run"]

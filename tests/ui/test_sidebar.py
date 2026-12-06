@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel
 
 from app.data.integrations import CATALOG
 from app.ui.main_window import MainWindow
@@ -63,6 +63,43 @@ class SidebarTests(unittest.TestCase):
         self.application.processEvents()
         self.assertFalse(self.window._collapsed)
         self.assertEqual(self.window.sidebar.width(), 240)
+
+    def test_main_screens_adapt_to_compact_window(self):
+        self.window._sidebar_override = False
+        self.window.resize(760, 520)
+        self.application.processEvents()
+
+        self.assertEqual(self.window.width(), 760)
+        self.assertEqual(self.window.search.width(), 120)
+        self.assertTrue(self.window._collapsed)
+        email = self.window.pages["email"]
+        self.window.go("email")
+        self.application.processEvents()
+        self.assertTrue(email.folders.isHidden())
+        self.assertLessEqual(email.message_list.width(), 400)
+
+        assistant = self.window.pages["assistant"]
+        self.window.go("assistant")
+        self.application.processEvents()
+        self.assertTrue(assistant.history_panel.isHidden())
+
+        logs = self.window.pages["logs"]
+        self.window.go("logs")
+        self.application.processEvents()
+        self.assertFalse(logs.detail.isHidden())
+        self.assertEqual(
+            logs.row_layout.direction(),
+            QBoxLayout.Direction.TopToBottom,
+        )
+
+        marketplace = self.window.pages["marketplace"]
+        self.window.go("marketplace")
+        self.application.processEvents()
+        self.assertLessEqual(marketplace.search.width(), 300)
+
+        self.window.resize(1000, 700)
+        self.application.processEvents()
+        self.assertFalse(self.window._collapsed)
 
     def test_collapsed_sidebar_shows_centered_icons_without_labels(self):
         self.window._set_sidebar_collapsed(True)

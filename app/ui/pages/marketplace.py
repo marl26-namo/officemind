@@ -1,6 +1,9 @@
 """Integrations marketplace: searchable, filterable grid of app cards."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QScrollArea, QVBoxLayout, QWidget,
+)
 
 from ..icons import node_pixmap
 from ...data.integrations import CATALOG, CATEGORIES
@@ -57,14 +60,24 @@ class MarketplacePage(QWidget):
         col.addWidget(head)
 
         bar = QHBoxLayout()
+        self.filter_bar = bar
         bar.setSpacing(12)
         self.search = QLineEdit(placeholderText="Search integrations…")
-        self.search.setFixedWidth(300)
+        self.search.setMinimumWidth(180)
+        self.search.setMaximumWidth(300)
         self.search.textChanged.connect(self._apply)
         bar.addWidget(self.search)
         self.chips = Chips(["All"] + [c for c in CATEGORIES if c != "Core"], "All")
         self.chips.changed.connect(lambda _: self._apply())
-        bar.addWidget(self.chips)
+        self.chip_scroll = QScrollArea()
+        self.chip_scroll.setWidgetResizable(False)
+        self.chip_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.chip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.chips.setFixedSize(self.chips.sizeHint())
+        self.chip_scroll.setWidget(self.chips)
+        self.chip_scroll.setFixedHeight(self.chips.sizeHint().height() + 4)
+        bar.addWidget(self.chip_scroll, 1)
         bar.addStretch()
         col.addLayout(bar)
 
@@ -101,6 +114,19 @@ class MarketplacePage(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._update_responsive_layout()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._update_responsive_layout()
+
+    def _update_responsive_layout(self):
+        compact = self.width() < 960
+        self.filter_bar.setDirection(
+            QBoxLayout.Direction.TopToBottom if compact
+            else QBoxLayout.Direction.LeftToRight)
+        self.search.setFixedWidth(
+            max(180, min(300, self.width() - 80 if compact else self.width() - 700)))
         cols = max(1, min(4, (self.width() - 64) // 300))
         if cols != self._cols:
             self._cols = cols

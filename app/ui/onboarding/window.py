@@ -19,7 +19,7 @@ class OnboardingWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Welcome to OfficeMind")
-        self.setMinimumSize(760, 640)
+        self.setMinimumSize(680, 520)
         self.resize(1200, 800)
         self.user_name = ""
         self.user_email = ""

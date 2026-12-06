@@ -2,8 +2,8 @@
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QListWidget, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QListWidget,
+    QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..icons import node_pixmap, pixmap
@@ -25,6 +25,7 @@ class StepFlow(QWidget):
     def __init__(self):
         super().__init__()
         self.setFixedHeight(124)
+        self.setMinimumWidth(760)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -48,13 +49,19 @@ class StepFlow(QWidget):
             f.setBold(True)
             p.setFont(f)
             p.setPen(theme.color("text"))
+            title = QFontMetrics(f).elidedText(
+                title, Qt.TextElideMode.ElideRight, max(0, int(w - 20)))
             p.drawText(QRectF(x + 14, 56, w - 20, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
             f.setBold(False)
             f.setPixelSize(11)
             p.setFont(f)
             p.setPen(theme.color("text3"))
+            sub = QFontMetrics(f).elidedText(
+                sub, Qt.TextElideMode.ElideRight, max(0, int(w - 20)))
             p.drawText(QRectF(x + 14, 74, w - 20, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sub)
             p.setPen(theme.color("ok"))
+            count = QFontMetrics(f).elidedText(
+                count, Qt.TextElideMode.ElideRight, max(0, int(w - 20)))
             p.drawText(QRectF(x + 14, 92, w - 20, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, count)
             if i < n - 1:
                 y = 60
@@ -129,7 +136,13 @@ class DocumentsPage(QWidget):
         t.addStretch()
         t.addWidget(Badge("Live", "ok"))
         flow.body.addLayout(t)
-        flow.body.addWidget(StepFlow())
+        flow_scroll = QScrollArea()
+        flow_scroll.setWidgetResizable(True)
+        flow_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        flow_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        flow_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        flow_scroll.setWidget(StepFlow())
+        flow.body.addWidget(flow_scroll)
         right.addWidget(flow)
         right.addWidget(DropZone())
         row.addLayout(right, 1)

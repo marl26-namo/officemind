@@ -35,6 +35,14 @@ class AuthTests(OnboardingTestCase):
     def test_opens_on_login(self):
         self.assertEqual(self.window.current_page, "login")
 
+    def test_auth_screen_fits_compact_window(self):
+        self.window.resize(680, 520)
+        self.application.processEvents()
+
+        self.assertEqual(self.window.size().width(), 680)
+        self.assertEqual(self.window.size().height(), 520)
+        self.assertTrue(self.window.login.frame.art_holder.isHidden())
+
     def test_login_validates_before_opening_setup(self):
         login = self.window.login
         login.email.setText("not-an-email")

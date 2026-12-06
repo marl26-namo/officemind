@@ -5,8 +5,9 @@ from PySide6.QtGui import (
     QPixmap, QPolygonF,
 )
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
-    QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
+    QBoxLayout, QButtonGroup, QCheckBox, QFrame, QGraphicsOpacityEffect,
+    QHBoxLayout, QLabel, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout,
+    QWidget,
 )
 
 from .icons import icon, pixmap
@@ -296,11 +297,13 @@ class PageHeader(QWidget):
     def __init__(self, title: str, subtitle: str = ""):
         super().__init__()
         row = QHBoxLayout(self)
+        self._row = row
         row.setContentsMargins(0, 0, 0, 0)
         col = QVBoxLayout()
         col.setSpacing(4)
-        col.addWidget(label(title, "title"))
-        self.sub_label = label(subtitle, "subtitle")
+        self.title_label = label(title, "title", True)
+        col.addWidget(self.title_label)
+        self.sub_label = label(subtitle, "subtitle", True)
         self.sub_label.setVisible(bool(subtitle))
         col.addWidget(self.sub_label)
         row.addLayout(col, 1)
@@ -310,6 +313,15 @@ class PageHeader(QWidget):
 
     def add_action(self, w: QWidget):
         self.actions.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 860
+        self._row.setDirection(
+            QBoxLayout.Direction.TopToBottom if compact
+            else QBoxLayout.Direction.LeftToRight)
+        self.actions.setAlignment(
+            Qt.AlignmentFlag.AlignLeft if compact else Qt.AlignmentFlag.AlignRight)
 
 
 class Avatar(QWidget):

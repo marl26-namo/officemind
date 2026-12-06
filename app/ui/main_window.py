@@ -156,7 +156,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("OfficeMind")
         self.setWindowIcon(app_icon())
         self.resize(1440, 900)
-        self.setMinimumSize(980, 620)
+        self.setMinimumSize(760, 520)
         self._collapsed = False
         self._sidebar_override: bool | None = None
         self._sidebar_mode = "main"
@@ -205,11 +205,19 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "nav_buttons") and self._sidebar_override is None:
-            self._set_sidebar_collapsed(self.width() < 1180)
+        if hasattr(self, "nav_buttons"):
+            if self.width() < 900:
+                collapsed = True
+            elif self._sidebar_override is None:
+                collapsed = self.width() < 1180
+            else:
+                collapsed = self._sidebar_override
+            self._set_sidebar_collapsed(collapsed)
         overlay = getattr(self, "loading_overlay", None)
         if overlay and overlay.isVisible():
             overlay.setGeometry(self.stack.rect())
+        if hasattr(self, "search"):
+            self.search.setFixedWidth(max(120, min(400, self.width() - 800)))
 
     # ------------------------------------------------------------ sidebar
     def _build_sidebar(self) -> QFrame:
@@ -328,7 +336,8 @@ class MainWindow(QMainWindow):
         row.addStretch()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search workflows, apps, documents…   Ctrl+K")
-        self.search.setFixedWidth(400)
+        self.search.setMinimumWidth(120)
+        self.search.setMaximumWidth(400)
         self.search_action = self.search.addAction(icon("search", theme["text3"], 16),
                                                    QLineEdit.ActionPosition.LeadingPosition)
         row.addWidget(self.search)
