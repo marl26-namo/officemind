@@ -159,7 +159,7 @@ build the application as a folder (not a one-file executable):
 
 ```
 pip install pyinstaller
-pyinstaller --noconfirm --clean --windowed --onedir --name OfficeMindAI --icon=assets/officemind.ico --add-data "assets;assets" main.py
+pyinstaller --noconfirm --clean OfficeMindAI.spec
 ```
 
 Then compile the installer script from Git Bash:
@@ -168,10 +168,10 @@ Then compile the installer script from Git Bash:
 "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" OfficeMindAI.iss
 ```
 
-The setup program is created at `dist\OfficeMindAI_Setup.exe`.
-The `.iss` script installs the complete `dist\OfficeMindAI` folder, adds a
+The setup program is created at `dist\OfficeMind_Setup.exe`.
+The `.iss` script installs the complete `dist\OfficeMind` folder, adds a
 Start Menu shortcut, and offers an optional desktop shortcut.
-In PowerShell, use `--icon=assets\officemind.ico` for the PyInstaller command and
+In PowerShell, run `pyinstaller --noconfirm --clean OfficeMindAI.spec` and
 `& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" OfficeMindAI.iss` to compile.
 
 ## Tips

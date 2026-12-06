@@ -4,11 +4,15 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
+from app.data.integrations import CATALOG
 from app.ui.main_window import MainWindow
-from app.ui.icons import APP_ICON_PATH, BRAND_DIR
+from app.ui.icons import (
+    APP_ICON_PATH, BRAND_DIR, NODE_ICONS_DIR, NODE_ICON_FILES, node_pixmap,
+)
 from app.ui.widgets import IconButton
 
 
@@ -29,6 +33,25 @@ class SidebarTests(unittest.TestCase):
         self.assertEqual(BRAND_DIR, project_root / "assets" / "brands")
         self.assertTrue(APP_ICON_PATH.is_file())
         self.assertTrue(BRAND_DIR.is_dir())
+
+    def test_matching_node_icons_use_assets(self):
+        self.assertTrue(set(NODE_ICON_FILES).issubset(CATALOG))
+        self.assertEqual(
+            set(NODE_ICON_FILES.values()),
+            {path.name for path in NODE_ICONS_DIR.glob("*.png")},
+        )
+        for key, filename in NODE_ICON_FILES.items():
+            with self.subTest(key=key):
+                source = QPixmap(str(NODE_ICONS_DIR / filename))
+                self.assertFalse(source.isNull())
+                expected = source.scaled(
+                    64,
+                    64,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                expected.setDevicePixelRatio(2)
+                self.assertEqual(node_pixmap(key, 32).toImage(), expected.toImage())
 
     def test_sidebar_auto_collapses_when_window_is_narrow(self):
         self.window.resize(1100, 700)

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
-from ..canvas import NodeItem, WorkflowScene, WorkflowView
+from ..canvas import NODE, NodeItem, WorkflowScene, WorkflowView
 from ..icons import node_pixmap
 from ...data.integrations import CATALOG, CATEGORIES
 from ..theme import theme
@@ -22,6 +22,8 @@ class BuilderPage(QWidget):
         super().__init__()
         self.scene = WorkflowScene()
         self.view = WorkflowView(self.scene)
+        self._picker_anchor: tuple[NodeItem, int] | None = None
+        self.scene.node_picker_requested.connect(self._open_picker_for_port)
         self._queue: list[NodeItem] = []
         self._current: NodeItem | None = None
         self._timer = QTimer(self)
@@ -177,19 +179,42 @@ class BuilderPage(QWidget):
         key = item.data(Qt.ItemDataRole.UserRole)
         if not key:
             return
-        sel = [i for i in self.scene.selectedItems() if isinstance(i, NodeItem)]
-        if sel and sel[0].out_ports:
-            anchor = sel[0]
-            node = self.scene.add_node(key, anchor.pos() + QPointF(190, 0))
-            self.scene.connect_nodes(anchor, node)
+        anchor = self._picker_anchor
+        connection_failed = False
+        if (anchor is not None and anchor[0] in self.scene.nodes()
+                and 0 <= anchor[1] < len(anchor[0].out_ports)):
+            source, out_index = anchor
+            port_y = source.out_ports[out_index].pos().y()
+            node = self.scene.add_node(
+                key, source.pos() + QPointF(190, port_y - NODE / 2))
+            connection_failed = self.scene.connect_nodes(
+                source, node, out_index) is None
         else:
-            c = self.view.mapToScene(self.view.viewport().rect().center())
-            node = self.scene.add_node(key, c - QPointF(38, 38))
+            selected = [
+                i for i in self.scene.selectedItems() if isinstance(i, NodeItem)
+            ]
+            if selected and selected[0].out_ports:
+                source = selected[0]
+                node = self.scene.add_node(key, source.pos() + QPointF(190, 0))
+                connection_failed = self.scene.connect_nodes(source, node) is None
+            else:
+                c = self.view.mapToScene(self.view.viewport().rect().center())
+                node = self.scene.add_node(key, c - QPointF(NODE / 2, NODE / 2))
+        self._picker_anchor = None
         self.scene.clearSelection()
         node.setSelected(True)
-        self.log(f"Added {node.name}")
+        message = f"Added {node.name}"
+        if connection_failed:
+            message += " without a connection"
+        self.log(message)
+
+    def _open_picker_for_port(self, node: NodeItem, out_index: int):
+        self._picker_anchor = (node, out_index)
+        self.picker.show()
+        self.search.setFocus()
 
     def toggle_picker(self):
+        self._picker_anchor = None
         self.picker.setVisible(not self.picker.isVisible())
         if self.picker.isVisible():
             self.search.setFocus()

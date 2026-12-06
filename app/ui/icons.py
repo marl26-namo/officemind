@@ -16,7 +16,26 @@ from .theme import theme
 
 ASSET_DIR = Path(__file__).resolve().parents[2] / "assets"
 BRAND_DIR = ASSET_DIR / "brands"
+NODE_ICONS_DIR = ASSET_DIR / "nodes_icons"
 APP_ICON_PATH = ASSET_DIR / "officemind.svg"
+NODE_ICON_FILES = {
+    "word": "microsoft_office_word.png",
+    "excel": "excel.png",
+    "powerpoint": "powerpoint.png",
+    "outlook": "email.png",
+    "teams": "ms_teams.png",
+    "onedrive": "onedrive.png",
+    "sharepoint": "microsoft_sharepoint.png",
+    "gmail": "google_gmail.png",
+    "gdrive": "google-drive.png",
+    "gdocs": "googledocs.png",
+    "gsheets": "sheet.png",
+    "gcalendar": "google_calendar.png",
+    "whatsapp": "whatsapp.png",
+    "slack": "icons8-slack-24.png",
+    "telegram": "telegram_icon.png",
+    "acrobat": "adobe_acrobat_logo.png",
+}
 
 PATHS = {
     "home": '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
@@ -134,6 +153,18 @@ def _node_pixmap(key: str, size: int, theme_name: str) -> QPixmap:
     px.fill(Qt.GlobalColor.transparent)
     if item is None:
         return px
+    node_icon = NODE_ICON_FILES.get(key)
+    if node_icon:
+        source = QPixmap(str(NODE_ICONS_DIR / node_icon))
+        if not source.isNull():
+            scaled = source.scaled(
+                size * 2,
+                size * 2,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            scaled.setDevicePixelRatio(2)
+            return scaled
     p = QPainter(px)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setRenderHint(QPainter.RenderHint.TextAntialiasing)

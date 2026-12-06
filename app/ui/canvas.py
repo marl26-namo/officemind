@@ -5,7 +5,8 @@ import math
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
-    QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF,
+    QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen,
+    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QGraphicsItem, QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
@@ -27,6 +28,8 @@ class PortItem(QGraphicsItem):
         self.setZValue(3)
 
     def boundingRect(self) -> QRectF:
+        if self.is_output:
+            return QRectF(-9, -9, 54 if not self.label else 88, 18)
         return QRectF(-9, -9, 18, 18)
 
     def paint(self, p: QPainter, option, widget=None):
@@ -54,13 +57,16 @@ class EdgeItem(QGraphicsPathItem):
         super().__init__()
         self.src, self.dst = src, dst
         self.end_point = src.center()
+        self.preview_point: QPointF | None = None
         self.active = False
         self.setZValue(-1)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.update_path()
 
     def update_path(self):
         p1 = self.src.center()
-        p2 = self.dst.center() if self.dst else self.end_point
+        p2 = (self.preview_point if self.preview_point is not None
+              else self.dst.center() if self.dst else self.end_point)
         dx = max(abs(p2.x() - p1.x()) * 0.5, 50)
         path = QPainterPath(p1)
         path.cubicTo(p1 + QPointF(dx, 0), p2 - QPointF(dx, 0), p2)
@@ -70,10 +76,16 @@ class EdgeItem(QGraphicsPathItem):
     def boundingRect(self) -> QRectF:
         return super().boundingRect().adjusted(-12, -12, 12, 12)
 
+    def shape(self) -> QPainterPath:
+        stroker = QPainterPathStroker()
+        stroker.setWidth(14)
+        return stroker.createStroke(self.path())
+
     def paint(self, p: QPainter, option, widget=None):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        color = theme.color("ok") if self.active else theme.color("edge")
-        pen = QPen(color, 2.2)
+        color = theme.color("accent") if self.isSelected() else (
+            theme.color("ok") if self.active else theme.color("edge"))
+        pen = QPen(color, 3.0 if self.isSelected() else 2.2)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -242,11 +254,13 @@ class NodeItem(QGraphicsObject):
 
 class WorkflowScene(QGraphicsScene):
     graph_changed = Signal()
+    node_picker_requested = Signal(object, int)
 
     def __init__(self):
         super().__init__()
         self.setSceneRect(-4000, -4000, 8000, 8000)
         self._drag: EdgeItem | None = None
+        self._rewiring = False
 
     # --- graph API -------------------------------------------------------
     def add_node(self, key: str, pos: QPointF, name: str | None = None, subtitle: str = "",
@@ -258,7 +272,7 @@ class WorkflowScene(QGraphicsScene):
         return node
 
     def connect_nodes(self, a: NodeItem, b: NodeItem, out_index: int = 0) -> EdgeItem | None:
-        if a is b or b.in_port is None or out_index >= len(a.out_ports):
+        if a is b or b.in_port is None or not 0 <= out_index < len(a.out_ports):
             return None
         src = a.out_ports[out_index]
         if any(e.src is src and e.dst is b.in_port for e in a.edges):
@@ -270,6 +284,30 @@ class WorkflowScene(QGraphicsScene):
         a.update()
         self.graph_changed.emit()
         return edge
+
+    def rewire_edge(self, edge: EdgeItem, dst: PortItem) -> bool:
+        if (edge.scene() is not self or dst.is_output
+                or dst.node.in_port is not dst or dst.node.scene() is not self
+                or dst.node is edge.src.node):
+            return False
+        if any(e is not edge and e.src is edge.src and e.dst is dst
+               for e in edge.src.node.edges):
+            return False
+        old_dst = edge.dst
+        if old_dst is dst:
+            return True
+        if old_dst is not None and edge in old_dst.node.edges:
+            old_dst.node.edges.remove(edge)
+            old_dst.node.update()
+        edge.dst = dst
+        edge.preview_point = None
+        if edge not in dst.node.edges:
+            dst.node.edges.append(edge)
+        edge.update_path()
+        edge.src.node.update()
+        dst.node.update()
+        self.graph_changed.emit()
+        return True
 
     def nodes(self) -> list[NodeItem]:
         return [i for i in self.items() if isinstance(i, NodeItem)]
@@ -285,16 +323,31 @@ class WorkflowScene(QGraphicsScene):
             e.update()
 
     def delete_selected(self):
-        for item in list(self.selectedItems()):
-            if isinstance(item, NodeItem):
-                for e in list(item.edges):
-                    for port in (e.src, e.dst):
-                        if port and e in port.node.edges:
-                            port.node.edges.remove(e)
-                            port.node.update()
-                    self.removeItem(e)
-                self.removeItem(item)
-        self.graph_changed.emit()
+        selected = list(self.selectedItems())
+        nodes = {item for item in selected if isinstance(item, NodeItem)}
+        edges = {item for item in selected if isinstance(item, EdgeItem)}
+        for node in nodes:
+            edges.update(node.edges)
+        for edge in edges:
+            self._remove_edge(edge)
+        for node in nodes:
+            self.removeItem(node)
+        if nodes or edges:
+            self.graph_changed.emit()
+
+    def _remove_edge(self, edge: EdgeItem):
+        for port in (edge.src, edge.dst):
+            if port and edge in port.node.edges:
+                port.node.edges.remove(edge)
+                port.node.update()
+        if edge.scene() is self:
+            self.removeItem(edge)
+
+    def _input_at(self, scene_pos: QPointF) -> PortItem | None:
+        for item in self.items(scene_pos):
+            if isinstance(item, PortItem) and not item.is_output:
+                return item
+        return None
 
     # --- background ------------------------------------------------------
     def drawBackground(self, p: QPainter, rect: QRectF):
@@ -323,16 +376,37 @@ class WorkflowScene(QGraphicsScene):
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             item = self.itemAt(e.scenePos(), self._view_transform())
-            if isinstance(item, PortItem) and item.is_output:
-                self._drag = EdgeItem(item)
-                self.addItem(self._drag)
-                e.accept()
-                return
+            if isinstance(item, PortItem):
+                if item.is_output:
+                    local_pos = item.mapFromScene(e.scenePos())
+                    connected = any(edge.src is item for edge in item.node.edges)
+                    plus_start = 24 if not item.label else 58
+                    if not connected and local_pos.x() >= plus_start:
+                        self.node_picker_requested.emit(item.node, item.index)
+                        e.accept()
+                        return
+                    self._drag = EdgeItem(item)
+                    self._rewiring = False
+                    self.addItem(self._drag)
+                    e.accept()
+                    return
+                edge = next(
+                    (edge for edge in item.node.edges if edge.dst is item), None)
+                if edge is not None:
+                    self._drag = edge
+                    self._rewiring = True
+                    edge.preview_point = e.scenePos()
+                    edge.update_path()
+                    e.accept()
+                    return
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
         if self._drag:
-            self._drag.end_point = e.scenePos()
+            if self._rewiring:
+                self._drag.preview_point = e.scenePos()
+            else:
+                self._drag.end_point = e.scenePos()
             self._drag.update_path()
             e.accept()
             return
@@ -340,12 +414,18 @@ class WorkflowScene(QGraphicsScene):
 
     def mouseReleaseEvent(self, e):
         if self._drag:
-            edge, self._drag = self._drag, None
-            self.removeItem(edge)
-            for it in self.items(e.scenePos()):
-                if isinstance(it, PortItem) and not it.is_output:
-                    self.connect_nodes(edge.src.node, it.node, edge.src.index)
-                    break
+            edge, rewiring = self._drag, self._rewiring
+            self._drag, self._rewiring = None, False
+            target = self._input_at(e.scenePos())
+            if rewiring:
+                if target is not None:
+                    self.rewire_edge(edge, target)
+                edge.preview_point = None
+                edge.update_path()
+            else:
+                self.removeItem(edge)
+                if target is not None:
+                    self.connect_nodes(edge.src.node, target.node, edge.src.index)
             e.accept()
             return
         super().mouseReleaseEvent(e)
