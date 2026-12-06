@@ -1,0 +1,1 @@
+"""OfficeMind test suite."""

@@ -1,0 +1,418 @@
+"""Workflow canvas: dotted scene, n8n-style square nodes, ports, arrowed edges."""
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF,
+)
+from PySide6.QtWidgets import (
+    QGraphicsItem, QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
+)
+
+from .icons import node_pixmap, pixmap
+from ..data.integrations import CATALOG
+from .theme import theme
+
+NODE = 76
+
+
+class PortItem(QGraphicsItem):
+    def __init__(self, node: "NodeItem", is_output: bool, index: int = 0, label: str = ""):
+        super().__init__(node)
+        self.node, self.is_output, self.index, self.label = node, is_output, index, label
+        self.hover = False
+        self.setAcceptHoverEvents(True)
+        self.setZValue(3)
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(-9, -9, 18, 18)
+
+    def paint(self, p: QPainter, option, widget=None):
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ring = theme.color("accent") if self.hover else theme.color("port")
+        p.setPen(QPen(ring, 2))
+        p.setBrush(theme.color("surface"))
+        r = 6 if self.hover else 5
+        p.drawEllipse(QPointF(0, 0), r, r)
+
+    def hoverEnterEvent(self, e):
+        self.hover = True
+        self.update()
+
+    def hoverLeaveEvent(self, e):
+        self.hover = False
+        self.update()
+
+    def center(self) -> QPointF:
+        return self.scenePos()
+
+
+class EdgeItem(QGraphicsPathItem):
+    def __init__(self, src: PortItem, dst: PortItem | None = None):
+        super().__init__()
+        self.src, self.dst = src, dst
+        self.end_point = src.center()
+        self.active = False
+        self.setZValue(-1)
+        self.update_path()
+
+    def update_path(self):
+        p1 = self.src.center()
+        p2 = self.dst.center() if self.dst else self.end_point
+        dx = max(abs(p2.x() - p1.x()) * 0.5, 50)
+        path = QPainterPath(p1)
+        path.cubicTo(p1 + QPointF(dx, 0), p2 - QPointF(dx, 0), p2)
+        self.prepareGeometryChange()
+        self.setPath(path)
+
+    def boundingRect(self) -> QRectF:
+        return super().boundingRect().adjusted(-12, -12, 12, 12)
+
+    def paint(self, p: QPainter, option, widget=None):
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = theme.color("ok") if self.active else theme.color("edge")
+        pen = QPen(color, 2.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(self.path())
+        if self.dst:
+            path = self.path()
+            tip = path.pointAtPercent(1.0)
+            ang = math.radians(path.angleAtPercent(1.0))
+            d = QPointF(math.cos(ang), -math.sin(ang))
+            n = QPointF(d.y() * -1, d.x())
+            base = tip - d * 9
+            poly = QPolygonF([tip - d * 5, base + n * 4.5, base - n * 4.5])
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            p.drawPolygon(poly)
+
+
+class NodeItem(QGraphicsObject):
+    def __init__(self, key: str, name: str | None = None, subtitle: str = "", trigger: bool | None = None):
+        super().__init__()
+        it = CATALOG[key]
+        self.key = key
+        self.name = name or it.name
+        self.subtitle = subtitle or it.name
+        self.trigger = (it.core and it.trigger) if trigger is None else trigger
+        self.state = "idle"
+        self.hover = False
+        self.edges: list[EdgeItem] = []
+        self.setFlags(
+            QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+            | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+            | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges
+        )
+        self.setAcceptHoverEvents(True)
+        self.in_port = None if self.trigger else PortItem(self, False)
+        outs = it.outputs if it.outputs else ("",)
+        self.out_ports = [PortItem(self, True, i, lbl) for i, lbl in enumerate(outs)]
+        if self.in_port:
+            self.in_port.setPos(0, NODE / 2)
+        n = len(self.out_ports)
+        for i, port in enumerate(self.out_ports):
+            port.setPos(NODE, NODE / 2 + (i - (n - 1) / 2) * 24)
+
+    # --- geometry --------------------------------------------------------
+    def boundingRect(self) -> QRectF:
+        return QRectF(-40, -16, NODE + 40 + 100, NODE + 16 + 60)
+
+    def _body(self) -> QPainterPath:
+        w = h = NODE
+        r = 14.0
+        rl = 34.0 if self.trigger else 14.0
+        p = QPainterPath()
+        p.moveTo(rl, 0)
+        p.lineTo(w - r, 0)
+        p.arcTo(w - 2 * r, 0, 2 * r, 2 * r, 90, -90)
+        p.lineTo(w, h - r)
+        p.arcTo(w - 2 * r, h - 2 * r, 2 * r, 2 * r, 0, -90)
+        p.lineTo(rl, h)
+        p.arcTo(0, h - 2 * rl, 2 * rl, 2 * rl, 270, -90)
+        p.lineTo(0, rl)
+        p.arcTo(0, 0, 2 * rl, 2 * rl, 180, -90)
+        p.closeSubpath()
+        return p
+
+    def shape(self) -> QPainterPath:
+        return self._body()
+
+    def set_state(self, state: str):
+        self.state = state
+        self.update()
+
+    # --- painting --------------------------------------------------------
+    def paint(self, p: QPainter, option, widget=None):
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        border, width = theme.color("border_strong"), 1.5
+        if self.state != "idle":
+            border = theme.color({"running": "warn", "success": "ok", "error": "err"}[self.state])
+            width = 2.2
+        if self.isSelected():
+            border, width = theme.color("accent"), 2.4
+        elif self.hover and self.state == "idle":
+            border = theme.color("text3")
+        p.setPen(QPen(border, width))
+        p.setBrush(theme.color("node"))
+        p.drawPath(self._body())
+
+        sz = 40
+        p.drawPixmap(QRect((NODE - sz) // 2, (NODE - sz) // 2, sz, sz), node_pixmap(self.key, sz))
+
+        if self.trigger:
+            p.drawPixmap(QRect(-24, NODE // 2 - 8, 16, 16), pixmap("bolt", theme["accent"], 16))
+
+        # labels
+        f = QFont()
+        f.setPixelSize(12)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(theme.color("text"))
+        name = QFontMetrics(f).elidedText(self.name, Qt.TextElideMode.ElideRight, NODE + 70)
+        p.drawText(QRectF(-35, NODE + 8, NODE + 70, 16), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, name)
+        f.setBold(False)
+        f.setPixelSize(10)
+        p.setFont(f)
+        p.setPen(theme.color("text3"))
+        sub = QFontMetrics(f).elidedText(self.subtitle, Qt.TextElideMode.ElideRight, NODE + 70)
+        p.drawText(QRectF(-35, NODE + 25, NODE + 70, 14), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, sub)
+
+        # output labels + dangling "+" stubs
+        for port in self.out_ports:
+            y = port.pos().y()
+            if port.label:
+                f.setPixelSize(10)
+                p.setFont(f)
+                p.setPen(theme.color("text3"))
+                p.drawText(QRectF(NODE + 9, y - 8, 36, 16),
+                           Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, port.label)
+            if not any(e.src is port for e in self.edges):
+                x0 = NODE + (40 if port.label else 6)
+                p.setPen(QPen(theme.color("edge"), 2))
+                p.drawLine(QPointF(x0, y), QPointF(x0 + 18, y))
+                box = QRectF(x0 + 18, y - 10, 20, 20)
+                p.setBrush(theme.color("surface"))
+                p.setPen(QPen(theme.color("border_strong"), 1.5))
+                p.drawRoundedRect(box, 6, 6)
+                p.setPen(QPen(theme.color("text2"), 1.8))
+                c = box.center()
+                p.drawLine(QPointF(c.x() - 4, c.y()), QPointF(c.x() + 4, c.y()))
+                p.drawLine(QPointF(c.x(), c.y() - 4), QPointF(c.x(), c.y() + 4))
+
+        # state badge
+        if self.state != "idle":
+            col = theme.color({"running": "warn", "success": "ok", "error": "err"}[self.state])
+            c = QPointF(NODE - 3, 3)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col)
+            p.drawEllipse(c, 9, 9)
+            pen = QPen(Qt.GlobalColor.white, 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            if self.state == "success":
+                p.drawPolyline(QPolygonF([c + QPointF(-3.5, 0.5), c + QPointF(-1, 3), c + QPointF(3.5, -2.5)]))
+            elif self.state == "error":
+                p.drawLine(c + QPointF(-3, -3), c + QPointF(3, 3))
+                p.drawLine(c + QPointF(3, -3), c + QPointF(-3, 3))
+            else:
+                p.drawPoint(c + QPointF(-3.5, 0))
+                p.drawPoint(c)
+                p.drawPoint(c + QPointF(3.5, 0))
+
+    # --- events ----------------------------------------------------------
+    def hoverEnterEvent(self, e):
+        self.hover = True
+        self.update()
+
+    def hoverLeaveEvent(self, e):
+        self.hover = False
+        self.update()
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            for e in self.edges:
+                e.update_path()
+        return super().itemChange(change, value)
+
+
+class WorkflowScene(QGraphicsScene):
+    graph_changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setSceneRect(-4000, -4000, 8000, 8000)
+        self._drag: EdgeItem | None = None
+
+    # --- graph API -------------------------------------------------------
+    def add_node(self, key: str, pos: QPointF, name: str | None = None, subtitle: str = "",
+                 trigger: bool | None = None) -> NodeItem:
+        node = NodeItem(key, name, subtitle, trigger)
+        node.setPos(pos)
+        self.addItem(node)
+        self.graph_changed.emit()
+        return node
+
+    def connect_nodes(self, a: NodeItem, b: NodeItem, out_index: int = 0) -> EdgeItem | None:
+        if a is b or b.in_port is None or out_index >= len(a.out_ports):
+            return None
+        src = a.out_ports[out_index]
+        if any(e.src is src and e.dst is b.in_port for e in a.edges):
+            return None
+        edge = EdgeItem(src, b.in_port)
+        a.edges.append(edge)
+        b.edges.append(edge)
+        self.addItem(edge)
+        a.update()
+        self.graph_changed.emit()
+        return edge
+
+    def nodes(self) -> list[NodeItem]:
+        return [i for i in self.items() if isinstance(i, NodeItem)]
+
+    def edges(self) -> list[EdgeItem]:
+        return [i for i in self.items() if isinstance(i, EdgeItem) and i.dst]
+
+    def reset_states(self):
+        for n in self.nodes():
+            n.set_state("idle")
+        for e in self.edges():
+            e.active = False
+            e.update()
+
+    def delete_selected(self):
+        for item in list(self.selectedItems()):
+            if isinstance(item, NodeItem):
+                for e in list(item.edges):
+                    for port in (e.src, e.dst):
+                        if port and e in port.node.edges:
+                            port.node.edges.remove(e)
+                            port.node.update()
+                    self.removeItem(e)
+                self.removeItem(item)
+        self.graph_changed.emit()
+
+    # --- background ------------------------------------------------------
+    def drawBackground(self, p: QPainter, rect: QRectF):
+        p.fillRect(rect, theme.color("canvas"))
+        step = 22
+        pen = QPen(theme.color("grid"), 2.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        x0 = int(rect.left()) - int(rect.left()) % step
+        y0 = int(rect.top()) - int(rect.top()) % step
+        pts = []
+        x = x0
+        while x < rect.right():
+            y = y0
+            while y < rect.bottom():
+                pts.append(QPointF(x, y))
+                y += step
+            x += step
+        p.drawPoints(QPolygonF(pts))
+
+    # --- drag from output port to input port -----------------------------
+    def _view_transform(self):
+        v = self.views()
+        return v[0].transform() if v else None
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            item = self.itemAt(e.scenePos(), self._view_transform())
+            if isinstance(item, PortItem) and item.is_output:
+                self._drag = EdgeItem(item)
+                self.addItem(self._drag)
+                e.accept()
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag:
+            self._drag.end_point = e.scenePos()
+            self._drag.update_path()
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._drag:
+            edge, self._drag = self._drag, None
+            self.removeItem(edge)
+            for it in self.items(e.scenePos()):
+                if isinstance(it, PortItem) and not it.is_output:
+                    self.connect_nodes(edge.src.node, it.node, edge.src.index)
+                    break
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.delete_selected()
+        else:
+            super().keyPressEvent(e)
+
+
+class WorkflowView(QGraphicsView):
+    resized = Signal()
+
+    def __init__(self, scene: WorkflowScene):
+        super().__init__(scene)
+        self.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QGraphicsView.Shape.NoFrame)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self._pan = False
+        self._last = QPointF()
+
+    def zoom(self, factor: float):
+        s = self.transform().m11() * factor
+        if 0.3 <= s <= 2.5:
+            self.scale(factor, factor)
+
+    def wheelEvent(self, e):
+        self.zoom(1.12 if e.angleDelta().y() > 0 else 1 / 1.12)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.MiddleButton:
+            self._pan, self._last = True, e.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._pan:
+            d = e.position() - self._last
+            self._last = e.position()
+            self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - d.x()))
+            self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - d.y()))
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.MiddleButton:
+            self._pan = False
+            self.unsetCursor()
+            return
+        super().mouseReleaseEvent(e)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.resized.emit()
+
+    def fit_graph(self):
+        rect = self.scene().itemsBoundingRect()
+        if rect.isNull():
+            return
+        self.resetTransform()
+        self.fitInView(rect.adjusted(-60, -60, 60, 60), Qt.AspectRatioMode.KeepAspectRatio)
+        if self.transform().m11() > 1.1:
+            self.resetTransform()
+            self.centerOn(rect.center())

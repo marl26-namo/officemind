@@ -1,0 +1,85 @@
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel
+
+from app.ui.main_window import MainWindow
+from app.ui.icons import APP_ICON_PATH, BRAND_DIR
+
+
+class SidebarTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.application = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.window = MainWindow()
+        self.window.show()
+        self.application.processEvents()
+        self.addCleanup(self.window.close)
+
+    def test_ui_assets_resolve_from_project_root(self):
+        project_root = APP_ICON_PATH.parents[1]
+        self.assertEqual(APP_ICON_PATH, project_root / "assets" / "officemind.svg")
+        self.assertEqual(BRAND_DIR, project_root / "assets" / "brands")
+        self.assertTrue(APP_ICON_PATH.is_file())
+        self.assertTrue(BRAND_DIR.is_dir())
+
+    def test_sidebar_auto_collapses_when_window_is_narrow(self):
+        self.window.resize(1100, 700)
+        self.application.processEvents()
+        self.assertTrue(self.window._collapsed)
+        self.assertEqual(self.window.sidebar.width(), 72)
+
+        self.window.resize(1300, 700)
+        self.application.processEvents()
+        self.assertFalse(self.window._collapsed)
+        self.assertEqual(self.window.sidebar.width(), 240)
+
+    def test_settings_is_pinned_and_profile_is_removed(self):
+        self.assertNotIn("user_text", self.window.__dict__)
+        self.assertEqual(self.window.nav_buttons["settings"].icon_name, "gear")
+        self.assertTrue(self.window.collapse_btn.isVisible())
+        sidebar_labels = [
+            widget.text() for widget in self.window.sidebar.findChildren(QLabel)
+        ]
+        self.assertNotIn("Alex M.", sidebar_labels)
+
+    def test_profile_avatar_opens_logout_menu_and_logout_closes_window(self):
+        QTest.mouseClick(self.window.profile_avatar, Qt.MouseButton.LeftButton)
+        self.application.processEvents()
+        self.assertTrue(self.window.profile_menu.isVisible())
+        self.assertEqual(self.window.logout_action.text(), "Log out")
+
+        self.window.logout_action.trigger()
+        self.application.processEvents()
+        self.assertFalse(self.window.isVisible())
+
+    def test_settings_replaces_sidebar_and_back_restores_previous_page(self):
+        main_navigation = self.window.main_nav_widget
+        self.window.go("builder")
+        self.window.go("settings")
+        self.application.processEvents()
+
+        settings = self.window.pages["settings"]
+        self.assertIs(self.window.nav_scroll.widget(), settings.navigation)
+        self.assertTrue(self.window.logo_mark.isVisible())
+        self.assertEqual(self.window.brand_text.text(), "OfficeMind")
+        self.assertTrue(self.window.settings_back_button.isVisible())
+        self.assertFalse(self.window.settings_nav_button.isVisible())
+        settings.nav_buttons["plugins"].click()
+        self.application.processEvents()
+        self.assertEqual(settings.stack.currentIndex(), 6)
+
+        self.window.settings_back_button.click()
+        self.application.processEvents()
+        self.assertIs(self.window.nav_scroll.widget(), main_navigation)
+        self.assertIs(self.window.stack.currentWidget(), self.window.pages["builder"])
+
+
+if __name__ == "__main__":
+    unittest.main()

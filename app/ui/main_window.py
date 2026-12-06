@@ -1,0 +1,430 @@
+"""Main window: collapsible sidebar, top bar, page stack, theme switching."""
+from PySide6.QtCore import QElapsedTimer, QPoint, QSettings, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QMainWindow,
+    QMenu, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+)
+
+from .icons import app_icon, icon
+from .pages.agents import AgentsPage
+from .pages.assistant import AssistantPage
+from .pages.builder import BuilderPage
+from .pages.dashboard import DashboardPage
+from .pages.email import EmailPage
+from .pages.logs import LogsPage
+from .pages.marketplace import MarketplacePage
+from .pages.settings import SettingsPage
+from .theme import stylesheet, theme
+from .widgets import Avatar, IconButton, LogoMark, NavButton, label
+
+NAV = [
+    ("WORKSPACE", [("dashboard", "Overview", "grid"),
+                   ("builder", "Workflows", "workflow")]),
+    ("AI STUDIO", [("assistant", "AI Assistant", "sparkles"),
+                   ("agents", "AI Agents", "users")]),
+    ("CONNECT", [("marketplace", "Integrations", "store")]),
+    ("OPERATIONS", [("email", "Email", "mail"),
+                    ("logs", "Executions", "list")]),
+]
+
+
+class ProfileAvatar(Avatar):
+    clicked = Signal()
+
+    def __init__(self, initials: str, size: int = 32):
+        super().__init__(initials, size)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Account options")
+        self.setAccessibleName("Account options")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class NavGroupButton(QToolButton):
+    def __init__(self, text: str):
+        super().__init__()
+        self.setObjectName("NavGroupButton")
+        self.setText(text)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setArrowType(Qt.ArrowType.DownArrow)
+        self.setCheckable(True)
+        self.setChecked(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggled.connect(self._sync_arrow)
+
+    def _sync_arrow(self, expanded: bool):
+        self.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+
+
+class StartupLoader(QWidget):
+    DURATION_MS = 900
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self._elapsed_ms = 0
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(32)
+        self._timer.timeout.connect(self._advance)
+        self.hide()
+
+    def start(self):
+        self._elapsed_ms = 0
+        self._clock.start()
+        self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+        self._timer.start()
+
+    def _advance(self):
+        self._elapsed_ms = self._clock.elapsed()
+        if self._elapsed_ms >= self.DURATION_MS:
+            self._timer.stop()
+            self.hide()
+            return
+        self.update()
+
+    def _placeholder(self, painter: QPainter, rect: QRectF, radius: float = 6):
+        shine_width = 140
+        shine_x = (self.width() + shine_width) * self._elapsed_ms / self.DURATION_MS - shine_width
+        gradient = QLinearGradient(shine_x, 0, shine_x + shine_width, 0)
+        gradient.setColorAt(0, QColor(theme["surface2"]))
+        gradient.setColorAt(0.5, QColor(theme["surface3"]))
+        gradient.setColorAt(1, QColor(theme["surface2"]))
+        painter.save()
+        painter.setClipRect(rect)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(rect, radius, radius)
+        painter.restore()
+
+    def _card(self, painter: QPainter, rect: QRectF):
+        painter.setPen(QPen(QColor(theme["border"]), 1))
+        painter.setBrush(QColor(theme["surface"]))
+        painter.drawRoundedRect(rect, 12, 12)
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor(theme["bg"]))
+        width, height = self.width(), self.height()
+        margin = 32
+
+        painter.fillRect(QRectF(0, 0, width, 3), QColor(theme["surface3"]))
+        progress = min(1.0, self._elapsed_ms / self.DURATION_MS)
+        painter.fillRect(QRectF(0, 0, width * progress, 3), QColor(theme["accent"]))
+
+        self._placeholder(painter, QRectF(margin, 36, min(220, width * 0.4), 22), 7)
+        self._placeholder(painter, QRectF(margin, 68, min(340, width * 0.55), 12), 6)
+
+        gap = 14
+        card_width = max(80, (width - margin * 2 - gap * 2) / 3)
+        cards_y = 108
+        card_height = 104
+        for index in range(3):
+            x = margin + index * (card_width + gap)
+            card = QRectF(x, cards_y, card_width, card_height)
+            self._card(painter, card)
+            self._placeholder(painter, QRectF(x + 16, cards_y + 20, card_width * 0.45, 11), 5)
+            self._placeholder(painter, QRectF(x + 16, cards_y + 48, card_width * 0.58, 24), 6)
+
+        content_y = cards_y + card_height + 18
+        content_width = width - margin * 2
+        left_width = (content_width - gap) * 0.64
+        left = QRectF(margin, content_y, left_width, max(130, height - content_y - margin))
+        right = QRectF(margin + left_width + gap, content_y, content_width - left_width - gap, left.height())
+        for panel in (left, right):
+            self._card(painter, panel)
+            self._placeholder(painter, QRectF(panel.x() + 16, panel.y() + 18, panel.width() * 0.48, 12), 5)
+        for index in range(5):
+            line_y = left.y() + 54 + index * 25
+            self._placeholder(painter, QRectF(left.x() + 16, line_y, left.width() * (0.82 if index % 2 else 0.65), 9), 4)
+        for index in range(4):
+            line_y = right.y() + 54 + index * 31
+            self._placeholder(painter, QRectF(right.x() + 16, line_y, right.width() * (0.8 if index % 2 else 0.58), 10), 4)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("OfficeMind AI")
+        self.setWindowIcon(app_icon())
+        self.resize(1440, 900)
+        self.setMinimumSize(980, 620)
+        self._collapsed = False
+        self._sidebar_override: bool | None = None
+        self._sidebar_mode = "main"
+        self._current_main_page = "dashboard"
+        self._previous_main_page = "dashboard"
+        self._main_nav_scroll_value = 0
+        self._settings_nav_scroll_value = 0
+        self._settings = QSettings("OfficeMind", "OfficeMindAI")
+
+        root = QWidget(objectName="Root")
+        self.setCentralWidget(root)
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+
+        self.pages: dict[str, QWidget] = {}
+        self.stack = QStackedWidget()
+        for key, cls in [("dashboard", DashboardPage), ("builder", BuilderPage),
+                         ("assistant", AssistantPage), ("agents", AgentsPage),
+                         ("marketplace", MarketplacePage), ("email", EmailPage),
+                         ("logs", LogsPage)]:
+            self.pages[key] = cls()
+            self.stack.addWidget(self.pages[key])
+        self.settings_page = SettingsPage()
+        self.pages["settings"] = self.settings_page
+        self.stack.addWidget(self.settings_page)
+
+        h.addWidget(self._build_sidebar())
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        right.addWidget(self._build_topbar())
+        right.addWidget(self.stack, 1)
+        h.addLayout(right, 1)
+
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.search.setFocus)
+        QShortcut(QKeySequence("Ctrl+B"), self, activated=self.toggle_sidebar)
+
+        saved = self._settings.value("theme", "dark")
+        theme.changed.connect(self._on_theme)
+        theme.set_theme(saved if saved in ("dark", "light") else "dark")
+        self._on_theme(theme.name)
+        self.go("dashboard")
+        self.loading_overlay = StartupLoader(self.stack)
+        QTimer.singleShot(0, self.loading_overlay.start)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "nav_buttons") and self._sidebar_override is None:
+            self._set_sidebar_collapsed(self.width() < 1180)
+        overlay = getattr(self, "loading_overlay", None)
+        if overlay and overlay.isVisible():
+            overlay.setGeometry(self.stack.rect())
+
+    # ------------------------------------------------------------ sidebar
+    def _build_sidebar(self) -> QFrame:
+        self.sidebar = QFrame(objectName="Sidebar")
+        self.sidebar.setFixedWidth(240)
+        col = QVBoxLayout(self.sidebar)
+        col.setContentsMargins(14, 16, 14, 14)
+        col.setSpacing(8)
+
+        brand = QHBoxLayout()
+        self.brand_layout = brand
+        brand.setSpacing(8)
+        brand.setContentsMargins(4, 0, 0, 4)
+        self.logo_mark = LogoMark(34)
+        brand.addWidget(self.logo_mark)
+        self.brand_text = label("OfficeMind", "brand")
+        brand.addWidget(self.brand_text)
+        col.addLayout(brand)
+        self.settings_back_button = NavButton("chevron-left", "Back to main menu")
+        self.settings_back_button.setCheckable(False)
+        self.settings_back_button.clicked.connect(self._back_from_settings)
+        self.settings_back_button.hide()
+        col.addWidget(self.settings_back_button)
+
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.nav_buttons = {}
+        self.captions: list[NavGroupButton] = []
+        self.nav_groups: dict[str, QWidget] = {}
+        self.nav_scroll = QScrollArea()
+        self.nav_scroll.setWidgetResizable(True)
+        self.nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        nav_content = QWidget()
+        nav_layout = QVBoxLayout(nav_content)
+        nav_layout.setContentsMargins(0, 0, 0, 0)
+        nav_layout.setSpacing(6)
+
+        for caption, items in NAV:
+            cap = NavGroupButton(caption)
+            self.captions.append(cap)
+            nav_layout.addWidget(cap)
+            group_content = QWidget()
+            group_layout = QVBoxLayout(group_content)
+            group_layout.setContentsMargins(0, 0, 0, 0)
+            group_layout.setSpacing(3)
+            for key, text, ic in items:
+                self._add_nav(group_layout, key, text, ic)
+            nav_layout.addWidget(group_content)
+            self.nav_groups[caption] = group_content
+            cap.toggled.connect(
+                lambda expanded, content=group_content:
+                content.setVisible(expanded))
+        nav_layout.addStretch()
+        self.nav_scroll.setWidget(nav_content)
+        self.main_nav_widget = nav_content
+        col.addWidget(self.nav_scroll, 1)
+
+        self.collapse_btn = IconButton(
+            "panel-left", "", "icon", 18, "Collapse sidebar (Ctrl+B)")
+        self.collapse_btn.setFixedSize(32, 32)
+        self.collapse_btn.clicked.connect(self.toggle_sidebar)
+        brand.addStretch()
+        brand.addWidget(self.collapse_btn)
+
+        self.sidebar_separator = QFrame(objectName="Divider")
+        self.sidebar_separator.setFixedHeight(1)
+        col.addWidget(self.sidebar_separator)
+        self.settings_nav_button = self._add_nav(col, "settings", "Settings", "gear")
+        return self.sidebar
+
+    def _add_nav(self, layout, key, text, ic):
+        b = NavButton(ic, text)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.clicked.connect(lambda _=False, k=key: self.go(k))
+        self.group.addButton(b)
+        self.nav_buttons[key] = b
+        layout.addWidget(b)
+        return b
+
+    def toggle_sidebar(self):
+        self._sidebar_override = not self._collapsed
+        self._set_sidebar_collapsed(self._sidebar_override)
+
+    def _set_sidebar_collapsed(self, collapsed: bool):
+        if collapsed == self._collapsed:
+            return
+        self._collapsed = collapsed
+        c = collapsed
+        self.sidebar.setFixedWidth(72 if c else 240)
+        self.sidebar.layout().setContentsMargins(8 if c else 14, 16, 8 if c else 14, 14)
+        self.brand_layout.setSpacing(0 if c else 8)
+        for b in self.nav_buttons.values():
+            b.set_collapsed(c)
+        self.settings_back_button.set_collapsed(c)
+        self.collapse_btn.setFixedSize(26 if c else 32, 26 if c else 32)
+        self.logo_mark.setVisible(not c)
+        self.brand_text.setVisible(not c)
+        for w in self.captions:
+            w.setVisible(not c)
+        self.settings_page.set_navigation_collapsed(c)
+        self.collapse_btn.setToolTip(
+            "Expand sidebar (Ctrl+B)" if c else "Collapse sidebar (Ctrl+B)")
+
+    # ------------------------------------------------------------ top bar
+    def _build_topbar(self) -> QFrame:
+        bar = QFrame(objectName="TopBar")
+        bar.setFixedHeight(60)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(24, 0, 20, 0)
+        row.setSpacing(10)
+        self.crumb = label("Overview", "h2")
+        row.addWidget(self.crumb)
+        row.addStretch()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search workflows, apps, documents…   Ctrl+K")
+        self.search.setFixedWidth(400)
+        self.search_action = self.search.addAction(icon("search", theme["text3"], 16),
+                                                   QLineEdit.ActionPosition.LeadingPosition)
+        row.addWidget(self.search)
+        row.addStretch()
+        self.ask_btn = IconButton("sparkles", "Ask AI", "ghost", 16)
+        self.ask_btn.clicked.connect(lambda: self.go("assistant"))
+        row.addWidget(self.ask_btn)
+        bell = IconButton("bell", "", "icon", 18, "Notifications")
+        bell.setFixedSize(36, 36)
+        row.addWidget(bell)
+        self.theme_btn = IconButton("sun", "", "icon", 18, "Switch light / dark")
+        self.theme_btn.setFixedSize(36, 36)
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        row.addWidget(self.theme_btn)
+        self.profile_avatar = ProfileAvatar("AM", 32)
+        self.profile_avatar.clicked.connect(self._show_profile_menu)
+        row.addWidget(self.profile_avatar)
+        self.profile_menu = QMenu(self)
+        account_action = QAction("Alex M.", self.profile_menu)
+        account_action.setEnabled(False)
+        self.profile_menu.addAction(account_action)
+        self.profile_menu.addSeparator()
+        self.logout_action = QAction(
+            icon("logout", theme["err"], 16), "Log out", self.profile_menu)
+        self.logout_action.triggered.connect(self._logout)
+        self.profile_menu.addAction(self.logout_action)
+        return bar
+
+    def _show_profile_menu(self):
+        self.profile_menu.popup(
+            self.profile_avatar.mapToGlobal(QPoint(0, self.profile_avatar.height())))
+
+    def _logout(self):
+        self.close()
+
+    # ------------------------------------------------------------ behaviour
+    def go(self, key: str):
+        if key == "settings":
+            if self._sidebar_mode != "settings":
+                self._previous_main_page = self._current_main_page
+                self._show_settings_sidebar()
+        else:
+            if self._sidebar_mode == "settings":
+                self._show_main_sidebar()
+            self._current_main_page = key
+        self.stack.setCurrentWidget(self.pages[key])
+        if key in self.nav_buttons:
+            self.nav_buttons[key].setChecked(True)
+        titles = {k: t for _, items in NAV for k, t, _ in items}
+        titles["settings"] = "Settings"
+        self.crumb.setText(titles[key])
+        if key == "builder":
+            self.pages["builder"].view.fit_graph()
+
+    def _show_settings_sidebar(self):
+        self._main_nav_scroll_value = self.nav_scroll.verticalScrollBar().value()
+        self.nav_scroll.takeWidget()
+        self.nav_scroll.setWidget(self.settings_page.navigation)
+        self.nav_scroll.verticalScrollBar().setValue(self._settings_nav_scroll_value)
+        self._sidebar_mode = "settings"
+        self.sidebar_separator.hide()
+        self.settings_nav_button.hide()
+        self.settings_back_button.show()
+        self.settings_page.set_navigation_collapsed(self._collapsed)
+
+    def _show_main_sidebar(self):
+        self._settings_nav_scroll_value = self.nav_scroll.verticalScrollBar().value()
+        self.nav_scroll.takeWidget()
+        self.nav_scroll.setWidget(self.main_nav_widget)
+        self.nav_scroll.verticalScrollBar().setValue(self._main_nav_scroll_value)
+        self._sidebar_mode = "main"
+        self.sidebar_separator.show()
+        self.settings_nav_button.show()
+        self.settings_back_button.hide()
+        self.logo_mark.setVisible(not self._collapsed)
+        self.brand_text.setVisible(not self._collapsed)
+        for caption in self.captions:
+            caption.setVisible(not self._collapsed)
+
+    def _back_from_settings(self):
+        if self._sidebar_mode != "settings":
+            return
+        previous_page = self._previous_main_page
+        self._show_main_sidebar()
+        self.go(previous_page)
+
+    def _toggle_theme(self):
+        theme.toggle()
+
+    def _on_theme(self, name: str):
+        QApplication.instance().setStyleSheet(stylesheet(theme.t))
+        self._settings.setValue("theme", name)
+        self.theme_btn.icon_name = "sun" if name == "dark" else "moon"
+        self.search_action.setIcon(icon("search", theme["text3"], 16))
+        self.logout_action.setIcon(icon("logout", theme["err"], 16))
+        for w in self.findChildren(QWidget):
+            fn = getattr(w, "refresh_theme", None)
+            if callable(fn):
+                fn()
+            w.update()
