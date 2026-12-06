@@ -12,23 +12,54 @@ are managed independently from the application and communicate over JSON lines.
 officemind_ai/
 ├── main.py
 ├── requirements.txt
-├── OfficeMindAI.iss        # Inno Setup installer definition
-├── assets/officemind.svg   # OfficeMind app, window and taskbar icon
-├── assets/officemind.ico   # Windows executable icon
-├── assets/brands/          # optional official SVG logos, see README inside
+├── OfficeMindAI.iss          # Inno Setup installer definition
+├── OfficeMindAI.spec         # PyInstaller build
+├── assets/
+│   ├── officemind.svg        # logo / app, window and taskbar icon
+│   ├── officemind.ico        # Windows executable icon
+│   ├── auth/automation.svg   # sign-in illustration (editable vector)
+│   ├── ui/                   # small UI images used by the stylesheet
+│   └── brands/               # optional official SVG logos, see README inside
 └── app/
-    ├── data/                # static integration catalogs and sample content
-    ├── services/            # AI, credentials, plugin runtime, package/backup services
-    └── ui/                  # main window, reusable widgets, theme and canvas
+    ├── data/                 # static integration catalogs and sample content
+    ├── services/             # AI, credentials, plugin runtime, package/backup services
+    └── ui/
+        ├── theme.py          # colour tokens (dark + light) and the global stylesheet
+        ├── icons.py          # built-in vector icon set
+        ├── widgets.py        # general themed widgets (cards, badges, charts ...)
+        ├── components/       # shared pieces of the sign-in / setup screens
+        │   ├── auth_frame.py #   split card with the logo as form background
+        │   ├── art.py        #   automation illustration panel
+        │   ├── fields.py     #   icon fields, password reveal, select boxes
+        │   ├── choice.py     #   selectable cards and app tiles
+        │   └── controls.py   #   theme toggle, buttons, password strength meter
+        ├── auth/             # login and registration pages + validation
+        ├── onboarding/       # OnboardingWindow and the setup wizard
+        │   ├── window.py     #   sign in / register, then the wizard
+        │   ├── wizard.py     #   card, tabs, progress bar, Previous / Next
+        │   ├── sidebar.py    #   numbered stepper
+        │   └── steps/        #   workspace, details, apps, ai_model, review
+        ├── main_window.py    # dashboard shell
+        ├── canvas.py         # workflow canvas
         └── pages/            # dashboard, assistant, settings and other screens
 tests/
 ├── ai/
 ├── packages/
 ├── plugins/
-├── ui/
+├── ui/                       # sign-in, setup wizard, sidebar, logs
 └── workflows/
-plugin_sdk/                  # plugin protocol, examples and author guide
+plugin_sdk/                   # plugin protocol, examples and author guide
 ```
+
+## Sign-in and setup
+
+The app opens on a split **Sign in** screen: the form sits over a large, faint
+OfficeMind logo and the automation illustration fills the other side. After
+signing in (or creating an account) a five-step **setup wizard** guides the
+user: workspace type, details (General / Team / Region tabs), apps to connect,
+default AI model, and a final review. It is a local preview: nothing is
+authenticated, stored or sent. To add or reorder a step, edit
+`app/ui/onboarding/steps/`; to restyle, change tokens in `app/ui/theme.py`.
 
 The `plugin_sdk/` directory contains the developer protocol helpers, example
 package, and plugin authoring guide. Tests are grouped by application area.

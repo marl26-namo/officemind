@@ -114,6 +114,8 @@ class IconButton(QPushButton):
             return "#ffffff"
         if v == "danger":
             return theme["err"]
+        if v == "outline":
+            return theme["accent"]
         if self.isCheckable() and self.isChecked():
             return theme["accent"]
         return theme["text2"]

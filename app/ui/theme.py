@@ -1,6 +1,10 @@
 """Design tokens (dark + light), theme manager and the global Qt stylesheet."""
+from pathlib import Path
+
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor
+
+_UI_ASSETS = Path(__file__).resolve().parents[2] / "assets" / "ui"
 
 DARK = {
     "bg": "#0e0e11", "sidebar": "#131317", "surface": "#18181d",
@@ -88,8 +92,12 @@ QFrame#Bubble[who="user"] {{ background: {t['accent']}; border: none; border-rad
 QFrame#Bubble[who="user"] QLabel {{ color: #ffffff; }}
 QFrame#PlanStep {{ background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 10px; }}
 QFrame#Callout {{ background: {t['accent_soft']}; border: 1px solid {rgba(t['accent'], 35)}; border-radius: 12px; }}
-QFrame#OnboardingBrandPanel {{ background: {t['sidebar']}; border-right: 1px solid {t['border']}; }}
-QFrame#OnboardingCallout {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 14px; }}
+QFrame#WizardCard {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 22px; }}
+QFrame#SummaryBox {{ background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 14px; }}
+QFrame#Field {{ background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 12px; }}
+QFrame#Field[state="focus"] {{ background: {t['surface']}; border: 1px solid {t['accent']}; }}
+QFrame#Field[state="invalid"] {{ border: 1px solid {t['err']}; }}
+QFrame#Field QLineEdit {{ background: transparent; border: none; padding: 0px 2px; font-size: 13px; }}
 
 /* ---------- labels ---------- */
 QLabel[role="title"] {{ font-size: 24px; font-weight: 700; }}
@@ -99,7 +107,10 @@ QLabel[role="h3"] {{ font-size: 13px; font-weight: 600; }}
 QLabel[role="muted"] {{ color: {t['text2']}; }}
 QLabel[role="caption"] {{ color: {t['text3']}; font-size: 11px; }}
 QLabel[role="section"] {{ color: {t['text3']}; font-size: 10px; font-weight: 700; letter-spacing: 1px; }}
-QLabel[role="heroTitle"] {{ color: {t['text']}; font-size: 32px; font-weight: 700; }}
+QLabel[role="authTitle"] {{ font-size: 32px; font-weight: 800; }}
+QLabel[role="fieldLabel"] {{ color: {t['text2']}; font-size: 12px; font-weight: 600; }}
+QLabel#ArtTitle {{ color: #ffffff; font-size: 22px; font-weight: 700; background: transparent; }}
+QLabel#ArtText {{ color: rgba(255, 255, 255, 88%); font-size: 13px; background: transparent; }}
 QLabel[role="authEyebrow"] {{ color: {t['accent']}; font-size: 10px; font-weight: 700; letter-spacing: 1px; }}
 QLabel[role="error"] {{ color: {t['err']}; font-size: 12px; }}
 QLabel[role="stat"] {{ font-size: 28px; font-weight: 700; }}
@@ -152,11 +163,30 @@ QPushButton#NavButton {{
 }}
 QPushButton#NavButton:hover {{ background: {t['surface2']}; color: {t['text']}; }}
 QPushButton#NavButton:checked {{ background: {t['accent_soft']}; color: {t['accent']}; font-weight: 600; }}
-QPushButton#WorkspaceChoice {{
-    background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 12px;
+QPushButton[variant="outline"] {{
+    background: transparent; border: 1px solid {t['border_strong']}; border-radius: 10px;
+    padding: 8px 18px; color: {t['text']}; font-weight: 600;
+}}
+QPushButton[variant="outline"]:hover {{ border-color: {t['accent']}; background: {t['accent_soft']}; }}
+QPushButton#AuthPrimary {{ border-radius: 12px; font-size: 14px; padding: 0px 20px; }}
+QPushButton#LinkButton {{
+    background: transparent; border: none; padding: 0px; color: {t['accent']}; font-weight: 600;
+}}
+QPushButton#LinkButton:hover {{ color: {t['accent_hover']}; }}
+QPushButton#ChoiceCard, QPushButton#AppTile {{
+    background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 14px;
     padding: 0px; text-align: left;
 }}
-QPushButton#WorkspaceChoice:hover {{ background: {t['surface3']}; border-color: {t['accent']}; }}
+QPushButton#AppTile {{ border-radius: 12px; }}
+QPushButton#ChoiceCard:hover, QPushButton#AppTile:hover {{ background: {t['surface3']}; border-color: {t['accent']}; }}
+QPushButton#ChoiceCard:checked, QPushButton#AppTile:checked {{ background: {t['accent_soft']}; border: 1px solid {t['accent']}; }}
+QPushButton#WizardTab {{
+    background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0px;
+    padding: 10px 16px; color: {t['text3']}; font-weight: 600;
+}}
+QPushButton#WizardTab:hover {{ color: {t['text']}; }}
+QPushButton#WizardTab:checked {{ color: {t['accent']}; border-bottom: 2px solid {t['accent']}; }}
+QPushButton#WizardTab:disabled {{ color: {t['border_strong']}; }}
 QToolButton#NavGroupButton {{
     background: transparent; border: none; border-radius: 8px; padding: 8px 10px;
     text-align: left; color: {t['text3']}; font-size: 10px; font-weight: 700;
@@ -172,7 +202,10 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {t['
 QLineEdit#Bare {{ background: transparent; border: none; padding: 6px 4px; }}
 QPlainTextEdit#LogView {{ background: {t['surface']}; border: none; border-radius: 0; font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace; font-size: 12px; }}
 QComboBox {{ background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 6px 11px; }}
-QComboBox::drop-down {{ border: none; width: 22px; }}
+QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox::down-arrow {{ image: url("{(_UI_ASSETS / 'chevron-down.svg').as_posix()}"); width: 14px; height: 14px; }}
+QComboBox#FieldCombo {{ border-radius: 12px; padding: 0px 14px; min-height: 44px; }}
+QComboBox#FieldCombo:hover, QComboBox#FieldCombo:focus {{ border: 1px solid {t['accent']}; }}
 QComboBox QAbstractItemView {{
     background: {t['surface']}; border: 1px solid {t['border']}; padding: 4px;
     selection-background-color: {t['surface3']}; selection-color: {t['text']};
