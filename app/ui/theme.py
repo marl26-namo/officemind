@@ -228,6 +228,9 @@ QLineEdit, QPlainTextEdit, QTextEdit {{
 }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {t['accent']}; }}
 QLineEdit#Bare {{ background: transparent; border: none; padding: 6px 4px; }}
+QLineEdit#PathField, QLineEdit#PathField:focus {{
+    background: transparent; border: none; padding: 0px; color: {t['text3']}; font-size: 11px;
+}}
 QPlainTextEdit#LogView {{ background: {t['surface']}; border: none; border-radius: 0; font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace; font-size: 12px; }}
 QComboBox {{ background: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 9px; padding: 6px 11px; }}
 QComboBox::drop-down {{ border: none; width: 26px; }}

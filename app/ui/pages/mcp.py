@@ -11,13 +11,14 @@ import os
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QStandardPaths, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtCore import QSettings, QSize, QStandardPaths, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-    QPlainTextEdit, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QBoxLayout, QComboBox, QDialog, QFileDialog,
+    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QSizePolicy, QStackedWidget,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from mcp_servers.common import gate
@@ -27,9 +28,10 @@ from ...services.mcp.health import Health, check_server
 from ...services.mcp.registry import SERVERS, ServerSpec, app_installed, server_entry
 from ..icons import node_pixmap
 from ..theme import theme
-from ..responsive import PageMargins
+from ..responsive import FlowLayout, PageMargins
 from ..widgets import (
-    Badge, Card, Chips, EmptyState, IconButton, PageHeader, Toggle, label, scrolled,
+    Badge, Card, Chips, EmptyState, IconButton, PageHeader, Toggle, divider, label,
+    scrolled,
 )
 
 TABS = ["AI client config", "Servers", "Permissions", "Activity"]
@@ -62,7 +64,61 @@ class HealthWorker(QThread):
 
 
 # ------------------------------------------------------------------ tab 1
+class AppRowDelegate(QStyledItemDelegate):
+    """Two-line row for the installed-apps list: name on top, file status below.
+
+    Painting the text ourselves lets long names elide instead of forcing the
+    list (and the whole page) wider, which is what caused the stray scrollbar.
+    """
+
+    ROW_HEIGHT = 50
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(0, theme.px(self.ROW_HEIGHT, 44))
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        name = opt.text
+        opt.text, opt.icon = "", QIcon()
+        widget = opt.widget
+        style = widget.style() if widget else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+
+        found = bool(index.data(Qt.ItemDataRole.UserRole))
+        status = "Config file found" if found else "No config file yet"
+        rect = opt.rect.adjusted(12, 0, -12, 0)
+        name_font, status_font = QFont(opt.font), QFont(opt.font)
+        name_font.setPixelSize(theme.px(13))
+        name_font.setWeight(QFont.Weight.DemiBold)
+        status_font.setPixelSize(theme.px(11))
+        gap = 2
+        name_h = QFontMetrics(name_font).height()
+        status_h = QFontMetrics(status_font).height()
+        top = rect.top() + (rect.height() - (name_h + gap + status_h)) // 2
+
+        painter.save()
+        painter.setFont(name_font)
+        painter.setPen(theme.color("text"))
+        painter.drawText(rect.left(), top, rect.width(), name_h,
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                         QFontMetrics(name_font).elidedText(
+                             name, Qt.TextElideMode.ElideRight, rect.width()))
+        painter.setFont(status_font)
+        painter.setPen(theme.color("ok" if found else "text3"))
+        painter.drawText(rect.left(), top + name_h + gap, rect.width(), status_h,
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                         status)
+        painter.restore()
+
+
 class ConfigTab(QWidget):
+    SIDE_WIDTH = 260       # width of the apps column when it sits beside the editor
+    GAP = 16
+    STACK_AT = 840         # below this tab width the apps list moves above the editor
+    FOOTER_STACK_AT = 600  # below this editor width the status text sits above Save
+    MAX = 16777215         # QWIDGETSIZE_MAX
+
     def __init__(self, home: Path):
         super().__init__()
         self.home = home
@@ -71,28 +127,45 @@ class ConfigTab(QWidget):
         self.clients: list[DetectedClient] = []
         self.current: DetectedClient | None = None
         self._loading = False
+        self._stacked: bool | None = None
+        self._footer_stacked: bool | None = None
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(16)
+        self.root = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.root.setContentsMargins(0, 0, 0, 0)
+        self.root.setSpacing(self.GAP)
 
-        side = Card(14, 10)
-        side.setFixedWidth(260)
-        side.body.addWidget(label("Installed AI apps", "h2"))
-        side.body.addWidget(label("Only apps found on this PC are listed.", "caption", True))
+        # ---- left: installed apps
+        self.side = Card(14, 10)
+        self.side.setFixedWidth(self.SIDE_WIDTH)
+        self.side.body.addWidget(label("Installed AI apps", "h2"))
+        self.side.body.addWidget(label("Only apps found on this PC are listed.", "caption", True))
         self.list = QListWidget()
+        self.list.setItemDelegate(AppRowDelegate(self.list))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.list.setUniformItemSizes(True)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.list.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         self.list.currentRowChanged.connect(self._on_select)
-        side.body.addWidget(self.list, 1)
-        add = IconButton("plus", "Add config path…", "ghost", 14)
+        self.side.body.addWidget(self.list, 1)
+        self.side.body.addWidget(divider())
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        add = IconButton("plus", "Add config path…", "", 14)
         add.clicked.connect(self._add_path)
-        side.body.addWidget(add)
-        refresh = IconButton("refresh", "Rescan", "ghost", 14)
+        actions.addWidget(add, 1)
+        refresh = IconButton("refresh", "", "", 14, "Rescan this PC for AI apps")
+        refresh.setAccessibleName("Rescan")
+        refresh.setFixedWidth(44)
         refresh.clicked.connect(lambda: self.reload_clients())
-        side.body.addWidget(refresh)
-        root.addWidget(side)
+        actions.addWidget(refresh)
+        self.side.body.addLayout(actions)
+        self.root.addWidget(self.side)
 
+        # ---- right: editor
         self.editor_card = Card(18, 10)
         top = QHBoxLayout()
+        top.setSpacing(10)
         self.title = label("", "h2")
         top.addWidget(self.title)
         self.file_badge = Badge("", "neutral")
@@ -102,11 +175,31 @@ class ConfigTab(QWidget):
         self.remove_btn.clicked.connect(self._remove_path)
         top.addWidget(self.remove_btn)
         self.editor_card.body.addLayout(top)
-        self.path_label = label("", "caption", True)
-        self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # Read-only line edit: selectable like a label, but never forces the card wider.
+        self.path_label = QLineEdit()
+        self.path_label.setObjectName("PathField")
+        self.path_label.setReadOnly(True)
+        self.path_label.setTextMargins(-2, 0, 0, 0)   # line up with the title above
         self.editor_card.body.addWidget(self.path_label)
         self.note_label = label("", "caption", True)
         self.editor_card.body.addWidget(self.note_label)
+
+        # editor tools wrap onto a second row instead of widening the page
+        tools = FlowLayout(spacing=8, row_spacing=8)
+        self.add_word = IconButton("plus", "Add Word server", "", 14)
+        self.add_word.setToolTip("Insert the OfficeMind Word MCP entry into the JSON below")
+        self.add_word.clicked.connect(self._insert_word)
+        tools.addWidget(self.add_word)
+        self.format_btn = IconButton("code", "Format", "", 14)
+        self.format_btn.clicked.connect(self._format)
+        tools.addWidget(self.format_btn)
+        self.reload_btn = IconButton("refresh", "Reload from file", "", 14)
+        self.reload_btn.clicked.connect(lambda: self._load_current(confirm=True))
+        tools.addWidget(self.reload_btn)
+        self.restore_btn = IconButton("clock", "Restore backup", "", 14)
+        self.restore_btn.clicked.connect(self._restore_menu)
+        tools.addWidget(self.restore_btn)
+        self.editor_card.body.addLayout(tools)
 
         self.editor = QPlainTextEdit()
         font = QFont("Cascadia Mono")
@@ -114,44 +207,72 @@ class ConfigTab(QWidget):
         font.setPixelSize(theme.px(12))
         self.editor.setFont(font)
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.editor.setMinimumHeight(180)
         self.editor.setPlaceholderText("Paste the MCP JSON here, then press Save to AI app.")
         self.editor.textChanged.connect(self._validate)
         self.editor_card.body.addWidget(self.editor, 1)
-        self.status = label("", "caption", True)
-        self.editor_card.body.addWidget(self.status)
 
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.add_word = IconButton("plus", "Add Word server", "ghost", 14)
-        self.add_word.setToolTip("Insert the OfficeMind Word MCP entry into the JSON below")
-        self.add_word.clicked.connect(self._insert_word)
-        bar.addWidget(self.add_word)
-        self.format_btn = IconButton("code", "Format", "ghost", 14)
-        self.format_btn.clicked.connect(self._format)
-        bar.addWidget(self.format_btn)
-        self.reload_btn = IconButton("refresh", "Reload from file", "ghost", 14)
-        self.reload_btn.clicked.connect(lambda: self._load_current(confirm=True))
-        bar.addWidget(self.reload_btn)
-        self.restore_btn = IconButton("clock", "Restore backup", "ghost", 14)
-        self.restore_btn.clicked.connect(self._restore_menu)
-        bar.addWidget(self.restore_btn)
-        bar.addStretch()
+        # footer: validation status on the left, how and where to save on the right
+        self.editor_card.body.addWidget(divider())
+        self.status = label("", "caption", True)
         self.mode = QComboBox()
         self.mode.addItem("Overwrite whole file", "overwrite")
         self.mode.addItem("Merge servers only", "merge")
         self.mode.setToolTip("Overwrite replaces the file with exactly this JSON. "
                              "Merge keeps the app's other settings and only adds these servers.")
-        bar.addWidget(self.mode)
         self.save_btn = IconButton("tick", "Save to AI app", "primary", 14)
         self.save_btn.clicked.connect(self._save)
-        bar.addWidget(self.save_btn)
-        self.editor_card.body.addLayout(bar)
+        self.footer = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.footer.setSpacing(12)
+        self.footer.addWidget(self.status, 1)
+        self.footer.setAlignment(self.status, Qt.AlignmentFlag.AlignVCenter)
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        controls.addWidget(self.mode)
+        controls.addWidget(self.save_btn)
+        self.footer.addLayout(controls)
+        self.footer.setAlignment(controls, Qt.AlignmentFlag.AlignRight)
+        self.editor_card.body.addLayout(self.footer)
+
         self.empty = EmptyState("plug", "No AI app found",
                                 "Install Claude Desktop, Cursor, Windsurf or similar, or add the "
                                 "path of its MCP config file.")
-        root.addWidget(self.editor_card, 1)
-        root.addWidget(self.empty, 1)
+        self.root.addWidget(self.editor_card, 1)
+        self.root.addWidget(self.empty, 1)
         self.reload_clients()
+
+    # ---- responsive layout
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_layout()
+
+    def _apply_layout(self, force: bool = False):
+        """Side-by-side when there is room, apps list above the editor when there is not."""
+        stacked = self.width() < self.STACK_AT
+        if force or stacked != self._stacked:
+            self._stacked = stacked
+            if stacked:
+                self.root.setDirection(QBoxLayout.Direction.TopToBottom)
+                self.side.setMinimumWidth(0)
+                self.side.setMaximumWidth(self.MAX)
+            else:
+                self.root.setDirection(QBoxLayout.Direction.LeftToRight)
+                self.side.setFixedWidth(self.SIDE_WIDTH)
+                self.list.setMinimumHeight(0)
+                self.list.setMaximumHeight(self.MAX)
+            self.root.setStretchFactor(self.side, 0)
+        if self._stacked:
+            # show at most three apps before the list scrolls, so the editor keeps the room
+            row = theme.px(AppRowDelegate.ROW_HEIGHT, 44)
+            height = max(1, min(len(self.clients), 3)) * row + 8
+            self.list.setMinimumHeight(height)
+            self.list.setMaximumHeight(height)
+        editor_width = self.width() if self._stacked else self.width() - self.SIDE_WIDTH - self.GAP
+        footer_stacked = editor_width < self.FOOTER_STACK_AT
+        if force or footer_stacked != self._footer_stacked:
+            self._footer_stacked = footer_stacked
+            self.footer.setDirection(QBoxLayout.Direction.TopToBottom if footer_stacked
+                                     else QBoxLayout.Direction.LeftToRight)
 
     # ---- clients
     def reload_clients(self, select_id: str | None = None):
@@ -159,11 +280,12 @@ class ConfigTab(QWidget):
         self.list.blockSignals(True)
         self.list.clear()
         for client in self.clients:
-            suffix = "" if client.exists else "  (no config yet)"
-            item = QListWidgetItem(client.name + suffix)
+            item = QListWidgetItem(client.name)
+            item.setData(Qt.ItemDataRole.UserRole, client.exists)
             item.setToolTip(str(client.path))
             self.list.addItem(item)
         self.list.blockSignals(False)
+        self._apply_layout(force=True)
         has = bool(self.clients)
         self.editor_card.setVisible(has)
         self.empty.setVisible(not has)
@@ -219,6 +341,8 @@ class ConfigTab(QWidget):
         self.file_badge.set_tone("ok" if exists else "warn",
                                  "Config file found" if exists else "Will be created on save")
         self.path_label.setText(str(client.path))
+        self.path_label.setCursorPosition(0)
+        self.path_label.setToolTip(str(client.path))
         self.note_label.setText(client.note)
         self.note_label.setVisible(bool(client.note))
         self.remove_btn.setVisible(client.custom)
@@ -370,27 +494,27 @@ class ServerCard(Card):
             return
         self.app_badge = Badge("", "neutral")
         self.dep_badge = Badge("Not checked", "neutral")
-        row = QHBoxLayout()
+        row = FlowLayout(spacing=8, row_spacing=6)
         row.addWidget(self.app_badge)
         row.addWidget(self.dep_badge)
-        row.addStretch()
         self.body.addLayout(row)
         self.detail = label("", "caption", True)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # a long interpreter path must wrap or clip, never widen the card
+        self.detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.detail.setVisible(False)      # shown once a check has something to report
         self.body.addWidget(self.detail)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        self.check_btn = IconButton("refresh", "Check setup", "ghost", 14)
+        buttons = FlowLayout(spacing=6, row_spacing=4)
+        self.check_btn = IconButton("refresh", "Check setup", "", 14)
         self.check_btn.clicked.connect(self.run_check)
         buttons.addWidget(self.check_btn)
-        copy_json = IconButton("code", "Copy launch JSON", "ghost", 14)
+        copy_json = IconButton("code", "Copy launch JSON", "", 14)
         copy_json.clicked.connect(self._copy_json)
         buttons.addWidget(copy_json)
-        self.copy_install = IconButton("download", "Copy install command", "ghost", 14)
+        self.copy_install = IconButton("download", "Copy install command", "", 14)
         self.copy_install.clicked.connect(self._copy_install)
         self.copy_install.setEnabled(False)
         buttons.addWidget(self.copy_install)
-        buttons.addStretch()
         self.body.addLayout(buttons)
         self.update_app_badge()
 
@@ -410,6 +534,7 @@ class ServerCard(Card):
     def _on_health(self, _id: str, health: Health):
         self.check_btn.set_loading(False)
         self.health = health
+        self.detail.setVisible(True)
         if not health.python_ok:
             self.dep_badge.set_tone("err", "Python problem")
             self.detail.setText(health.error)
@@ -546,7 +671,7 @@ class PermissionsTab(QWidget):
         dirs.setFixedHeight(70)
         dirs.setPlaceholderText(r"C:\Users\me\Documents\AI Workspace")
         card.body.addWidget(dirs)
-        save_dirs = IconButton("tick", "Save folders", "ghost", 14)
+        save_dirs = IconButton("tick", "Save folders", "", 14)
         save_dirs.clicked.connect(lambda: self._save(spec.id))
         card.body.addWidget(save_dirs, 0, Qt.AlignmentFlag.AlignLeft)
         enabled.toggled.connect(lambda *_: self._save(spec.id))
@@ -589,14 +714,13 @@ class PermissionsTab(QWidget):
             row.addLayout(title)
             for key, value in (request.get("args") or {}).items():
                 row.addWidget(label(f"{key}: {value}", "caption", True))
-            buttons = QHBoxLayout()
+            buttons = FlowLayout(spacing=8, row_spacing=6)
             for text, variant, decision in (("Approve", "success", "approve"),
                                             ("Approve for session", "ghost", "approve_session"),
                                             ("Deny", "danger", "deny")):
                 button = IconButton("", text, variant)
                 button.clicked.connect(lambda _=False, i=request["id"], d=decision: on_decide(i, d))
                 buttons.addWidget(button)
-            buttons.addStretch()
             row.addLayout(buttons)
             self.pending_list.addWidget(box)
 

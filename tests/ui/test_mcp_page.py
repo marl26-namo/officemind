@@ -5,10 +5,11 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QApplication, QBoxLayout, QPushButton, QWidget
 
 from app.ui.pages.mcp import McpPage
+from app.ui.responsive import FlowLayout
 from mcp_servers.common import gate
 
 
@@ -47,6 +48,43 @@ class McpPageTests(unittest.TestCase):
         row["combos"]["write"].setCurrentIndex(gate.MODES.index("deny"))
         policy = gate.server_policy(gate.load_policy(self.home), "word")
         self.assertEqual(policy["default"]["write"], "deny")
+
+    def test_no_tab_forces_the_page_wider_than_a_narrow_window(self):
+        # QStackedWidget takes the widest tab's minimum, so one wide tab used to
+        # clip every tab (the Save button and the card edges were cut off).
+        self.page.resize(640, 700)
+        self.page.show()
+        self.application.processEvents()
+        inner = self.page.findChildren(QWidget, options=Qt.FindChildOption.FindChildrenRecursively)
+        scroll = next(w for w in inner if w.metaObject().className() == "QScrollArea")
+        self.assertLessEqual(scroll.widget().minimumSizeHint().width(), scroll.viewport().width())
+
+    def test_config_tab_stacks_when_narrow_and_sits_side_by_side_when_wide(self):
+        tab = self.page.config_tab
+        self.page.show()
+        self.page.resize(1200, 800)       # the tab is laid out by the page, so resize the page
+        self.application.processEvents()
+        self.assertEqual(tab.root.direction(), QBoxLayout.Direction.LeftToRight)
+        self.page.resize(700, 900)
+        self.application.processEvents()
+        self.assertEqual(tab.root.direction(), QBoxLayout.Direction.TopToBottom)
+
+
+class FlowLayoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.application = QApplication.instance() or QApplication([])
+
+    def test_wraps_to_more_rows_when_narrow_and_min_width_is_one_item(self):
+        host = QWidget()
+        flow = FlowLayout(host, spacing=10)
+        for _ in range(4):
+            button = QPushButton("x")
+            button.setFixedSize(100, 30)
+            flow.addWidget(button)
+        self.assertEqual(flow.heightForWidth(1000), 30)          # one row
+        self.assertEqual(flow.heightForWidth(230), 30 * 2 + 10)   # two per row
+        self.assertEqual(flow.minimumSize().width(), 100)         # never wider than one item
 
 
 if __name__ == "__main__":
