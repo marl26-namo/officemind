@@ -146,6 +146,47 @@ the current user's Windows permissions; manifest permissions are cooperative
 capability declarations, not OS-enforced restrictions. Only install plugins
 from sources you trust.
 
+## MCP servers (Word, with Excel / PowerPoint / Outlook planned)
+
+**MCP Servers** in the sidebar (Connect group) connects AI agents such as
+Claude Desktop, Claude Code, Cursor, Windsurf, VS Code and Gemini CLI to the
+Microsoft apps installed on this PC. The bundled Word server
+(`mcp_servers/word/`, from [word-mcp-live](https://github.com/ykarapazar/word-mcp-live),
+MIT) creates, opens, reads, edits, formats and saves documents, tables,
+comments and tracked changes, live through Windows COM.
+
+- **AI client config**: lists only the AI apps found on this PC (plus any
+  config path you add by hand). Paste JSON into the editor and press *Save to
+  AI app* to overwrite that app's MCP config. A backup is made first (*Restore
+  backup* undoes it), the JSON is validated, and the write is atomic. *Merge
+  servers only* keeps the app's other settings. *Add Word server* inserts the
+  ready-made entry. Restart the AI app afterwards.
+- **Servers**: setup check (Python, fastmcp, python-docx, pywin32, Word
+  detected) and copy buttons for the launch JSON / install command. Install the
+  dependencies once into the Python the AI app will use:
+  `pip install -r mcp_servers/word/requirements.txt` (set `OFFICEMIND_PYTHON`
+  for a packaged build).
+- **Permissions**: each tool is *Read*, *Edit* or *Destructive*; set each class
+  to Allow / Ask me / Block, optionally limit file paths to chosen folders.
+  Defaults: read = allow, edit and destructive = ask. *Ask me* shows an
+  approval dialog in OfficeMind; if OfficeMind is closed or nobody answers in
+  120 s (`OFFICEMIND_MCP_APPROVAL_TIMEOUT`) the action is refused. Per-tool
+  overrides can be set in `policy.json` in the MCP folder.
+- **Activity**: audit log of every tool call and its outcome.
+
+The server and the app share only files in the MCP folder
+(`policy.json`, `approvals/`, `audit.jsonl`), so there is no open port. The gate
+lives in `mcp_servers/common/gate/` and is installed by each server on startup.
+To add Excel, PowerPoint or Outlook, add `mcp_servers/<app>/run_<app>_mcp.py`
+that calls `gate.install(mcp, "<id>", "<App>")`, and set `implemented=True` in
+`app/services/mcp/registry.py`; the UI, permissions and approvals then apply
+automatically.
+
+**Limits:** the gate is a same-user control, like plugin permissions: it stops an
+AI agent from using the tools without your consent, not a malicious process that
+already runs as you. Path limits apply to tools that take a file path; live tools
+that act on the document open in Word have no path to check.
+
 Run the focused plugin tests with:
 
 ```

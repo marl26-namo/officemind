@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets', 'assets')],
+    datas=[('assets', 'assets'), ('mcp_servers', 'mcp_servers')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
