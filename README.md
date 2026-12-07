@@ -1,10 +1,11 @@
 # OfficeMind (PySide6)
 
 Professional desktop automation and AI assistant built with PySide6. Light and dark themes, built-in vector icons.
-The AI Agents page lets you create role-based agents (such as Designer, HR, and
-Secretary), describe their responsibilities, and configure the work owner's
-email/WhatsApp approval route. Agent and contact settings are stored locally;
-live message delivery requires a connected integration and backend. The AI
+The AI Agents page is an admin console for staff agents: add your employees (position, email,
+phone, who they report to), create an agent for a position such as Secretary, and the agent
+answers that employee by email or WhatsApp and runs its own workflows (leave, forwarding
+messages, document and transaction approvals, or custom ones) through the organisation
+structure. See "Staff agents" below. The AI
 assistant supports Groq, Google Gemini, and local Ollama chat models. Plugins
 are managed independently from the application and communicate over JSON lines.
 
@@ -51,6 +52,30 @@ tests/
 plugin_sdk/                   # plugin protocol, examples and author guide
 ```
 
+## Staff agents
+
+Everything lives in `app/agents/` (plain Python, no Qt, so it can run headless on the central
+workstation) with the admin UI in `app/ui/pages/agents.py`.
+
+- **Directory**: employees with position, department, email, phone, preferred channel and manager.
+  Reporting lines drive approvals; loops and duplicate contacts are rejected.
+- **One agent per employee**, linked to that person's email and phone. A message is accepted only
+  if the verified sender address/number belongs to an employee; strangers get no reply.
+- **Workflows** are JSON per agent, seeded from a role template (Secretary, HR, Finance, Manager,
+  Operations, Designer, custom) and editable in the UI. Steps: `collect`, `check_balance`,
+  `approve`, `notify`, `forward`, `record`. Approvers: `manager:N`, `role:Name`, `employee:ID`,
+  `requester`, `top`. An approve step can be conditional (`when` amount/days, optionally per currency).
+  Approvers who are on approved leave are skipped up the chain. Custom workflows trigger on keywords.
+- **Approvals by reply**: approvers receive "Approval needed (LV-12)..." and reply `APPROVE LV-12`
+  or `REJECT LV-12 reason` (a bare `yes` works when only one request is waiting). The admin can
+  also decide, cancel or retry from the page; overrides are audited.
+- **Channels** (Agents page -> Channels): SMTP out, IMAP in (mail must pass SPF/DKIM by default),
+  WhatsApp Cloud API with signed webhooks. Secrets go to Windows Credential Manager or `OFFICEMIND_*`
+  environment variables. The webhook binds to 127.0.0.1; put HTTPS in front of it for Meta.
+  WhatsApp only allows free-form replies within 24 hours of a person's last message.
+- **Run headless**: `python -m app.agents.runtime path/to/agents.db`
+- Tests: `python -m unittest discover tests/agents`
+
 ## Sign-in and setup
 
 The app opens on a split **Sign in** screen: the form sits over a large, faint
@@ -80,6 +105,20 @@ OfficeMind stores them in Windows Credential Manager. Environment variables
 can be changed with `GROQ_MODEL`, `GEMINI_MODEL`, and `OLLAMA_MODEL`. Ollama
 defaults to `http://127.0.0.1:11434`; set `OLLAMA_URL` to use another local
 endpoint.
+
+## Responsive UI and text size
+
+Text and layout adapt to the window and to the user:
+
+- **Settings → Appearance → Text size** (Small / Default / Large / Extra large) scales every font in the
+  app, including painted text on the canvas, charts and stepper. The choice is remembered.
+- Text also adapts to the window width in steps (`app/ui/scale.py`): slightly smaller below 900 px,
+  slightly larger above 1700 px. The stylesheet is rebuilt only when a breakpoint is crossed.
+- Fixed-height rows (top bar, mail rows, tables, drop zone) and the sidebar width follow the text size via
+  `theme.px()`, so enlarged text is not clipped. Use `theme.px(n)` instead of a literal for any new
+  painted font or fixed height.
+- Pages tighten their side margins when narrow (`app/ui/responsive.py`, `PageMargins`); the Documents
+  stepper wraps into rows, secondary table columns hide, and the Agents inputs stack in one column.
 
 ## Plugins
 

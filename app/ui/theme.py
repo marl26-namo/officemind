@@ -4,6 +4,8 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor
 
+from .scale import clamp_scale, scale_font_sizes, scale_px, window_factor
+
 _UI_ASSETS = Path(__file__).resolve().parents[2] / "assets" / "ui"
 
 DARK = {
@@ -38,6 +40,31 @@ class ThemeManager(QObject):
         super().__init__()
         self.name = "dark"
         self.t = DARK
+        self.text_pref = 1.0        # the user's "Text size" choice
+        self.window_scale = 1.0     # shrinks / grows text with the window width
+
+    @property
+    def font_scale(self) -> float:
+        return clamp_scale(self.text_pref * self.window_scale)
+
+    def px(self, size: float, minimum: int = 9) -> int:
+        """Pixel size for painted text and fixed-height rows, scaled like the stylesheet."""
+        return scale_px(size, self.font_scale, minimum)
+
+    def set_text_size(self, pref: float):
+        pref = clamp_scale(pref)
+        if abs(pref - self.text_pref) < 0.001:
+            return
+        self.text_pref = pref
+        self.changed.emit(self.name)
+
+    def set_window_width(self, width: int):
+        """Called on window resize; only re-styles when a breakpoint is crossed."""
+        factor = window_factor(width)
+        if abs(factor - self.window_scale) < 0.001:
+            return
+        self.window_scale = factor
+        self.changed.emit(self.name)
 
     def set_theme(self, name: str):
         if name == self.name:
@@ -64,7 +91,7 @@ def rgba(hex_color: str, pct: int) -> str:
     return f"rgba({c.red()}, {c.green()}, {c.blue()}, {pct}%)"
 
 
-def stylesheet(t: dict) -> str:
+def _base_stylesheet(t: dict) -> str:
     return f"""
 * {{
     font-family: "Inter", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Noto Sans", sans-serif;
@@ -247,3 +274,9 @@ QMenu::item:selected {{ background: {t['surface2']}; }}
 QSplitter::handle {{ background: {t['border']}; }}
 QStatusBar {{ background: {t['sidebar']}; color: {t['text3']}; border-top: 1px solid {t['border']}; }}
 """
+
+
+def stylesheet(t: dict, font_scale: float | None = None) -> str:
+    """The global stylesheet with every font size scaled for text size and window width."""
+    scale = theme.font_scale if font_scale is None else font_scale
+    return scale_font_sizes(_base_stylesheet(t), scale)

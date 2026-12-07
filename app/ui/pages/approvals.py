@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from ..icons import node_pixmap
 from ...data.integrations import CATALOG
 from ...data.sample import APPROVALS
+from ..responsive import PageMargins
 from ..widgets import Badge, Card, Chips, IconButton, IconLabel, PageHeader, label, scrolled
 
 
@@ -72,6 +73,7 @@ class ApprovalsPage(QWidget):
         inner = QWidget()
         col = QVBoxLayout(inner)
         col.setContentsMargins(32, 28, 32, 32)
+        PageMargins(self, col)
         col.setSpacing(16)
         self.head = PageHeader("Approvals", "")
         col.addWidget(self.head)

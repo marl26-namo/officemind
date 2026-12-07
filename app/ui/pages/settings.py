@@ -1,5 +1,5 @@
 """Settings: appearance (light/dark), profile, security, notifications, billing."""
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, QSettings, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QHBoxLayout, QLabel, QLineEdit,
@@ -13,7 +13,9 @@ from .approvals import ApprovalsPage
 from .documents import DocumentsPage
 from .plugin_manager import PluginManagerPage
 from .packages import FilePackagesPage
+from ..scale import TEXT_SIZES
 from ..theme import DARK, LIGHT, theme
+from ..responsive import PageMargins
 from ..widgets import (
     Avatar, Badge, Card, FadeStackedWidget, IconButton, NavButton, PageHeader,
     Toggle, divider,
@@ -58,7 +60,7 @@ class ThemeCard(QWidget):
         p.drawRoundedRect(QRectF(72, 84, 90, 6), 3, 3)
         p.setPen(theme.color("text"))
         f = p.font()
-        f.setPixelSize(13)
+        f.setPixelSize(theme.px(13))
         f.setBold(selected)
         p.setFont(f)
         p.drawText(QRectF(0, 118, self.width(), 24), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
@@ -104,6 +106,7 @@ class SettingsPage(QWidget):
         super().__init__()
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 28, 32, 24)
+        PageMargins(self, root)
         root.setSpacing(18)
         root.addWidget(PageHeader(
             "Settings & workspace",
@@ -176,10 +179,25 @@ class SettingsPage(QWidget):
         dens.addItems(["Comfortable", "Compact"])
         d.body.addWidget(setting_row("Language", "Interface language", lang))
         d.body.addWidget(divider())
+        text_size = QComboBox()
+        text_size.addItems(list(TEXT_SIZES))
+        text_size.setCurrentText(min(TEXT_SIZES, key=lambda k: abs(TEXT_SIZES[k] - theme.text_pref)))
+        text_size.currentTextChanged.connect(self._set_text_size)
+        d.body.addWidget(setting_row(
+            "Text size", "Scales text everywhere. It also adapts to the window size.", text_size))
+        d.body.addWidget(divider())
         d.body.addWidget(setting_row("Density", "Spacing of lists and tables", dens))
         d.body.addWidget(divider())
         d.body.addWidget(setting_row("Show node labels", "Names under every node on the canvas", Toggle(True)))
         return page(c, d)
+
+    @staticmethod
+    def _set_text_size(name: str) -> None:
+        scale = TEXT_SIZES.get(name)
+        if scale is None:
+            return
+        QSettings("OfficeMind", "OfficeMindAI").setValue("text_size", scale)
+        theme.set_text_size(scale)
 
     def _profile(self) -> QWidget:
         c = section("Profile", "How you appear to teammates and in approvals.")

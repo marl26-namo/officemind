@@ -20,6 +20,7 @@ from ...services.packages import (
     load_trusted_signers, save_trusted_signers,
 )
 from ..theme import theme
+from ..responsive import PageMargins
 from ..widgets import Card, IconButton, PageHeader, label
 
 
@@ -45,6 +46,7 @@ class FilePackagesPage(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 28, 32, 24)
+        PageMargins(self, root)
         root.setSpacing(14)
         header = PageHeader(
             "File Packages & Backups",

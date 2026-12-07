@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 
 from ...services.ai import AIError, PROVIDERS, generate_reply
 from ..icons import node_pixmap
+from ..theme import theme
 from ..widgets import (
     Avatar, Badge, Card, IconButton, IconLabel, divider, label, scrolled,
 )
@@ -120,7 +121,7 @@ class AssistantPage(QWidget):
         # --- history ------------------------------------------------------
         side = QFrame(objectName="SidePanel")
         side.setStyleSheet("QFrame#SidePanel { border-left: none; border-right: 1px solid transparent; }")
-        side.setFixedWidth(270)
+        side.setFixedWidth(max(240, min(320, theme.px(270))))
         self.history_panel = side
         sc = QVBoxLayout(side)
         sc.setContentsMargins(14, 16, 14, 14)

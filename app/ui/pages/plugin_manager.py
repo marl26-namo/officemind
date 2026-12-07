@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from ...services.packages import PackageError, PackageManager, load_trusted_signers
 from ...services.plugins import PluginError, PluginRegistry
+from ..responsive import PageMargins
 from ..widgets import Badge, Card, IconButton, PageHeader, label, scrolled
 
 
@@ -52,6 +53,7 @@ class PluginManagerPage(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(32, 28, 32, 28)
+        PageMargins(self, root)
         root.setSpacing(16)
         header = PageHeader("Plugin Manager",
                             "Install and manage Python, JavaScript, and hybrid desktop-app plugins.")

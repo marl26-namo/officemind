@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 
 from ..icons import node_pixmap
 from ...data.integrations import CATALOG, CATEGORIES
+from ..responsive import PageMargins
 from ..widgets import Badge, Card, Chips, IconButton, PageHeader, label, scrolled
 
 
@@ -54,6 +55,7 @@ class MarketplacePage(QWidget):
         inner = QWidget()
         col = QVBoxLayout(inner)
         col.setContentsMargins(32, 28, 32, 32)
+        PageMargins(self, col)
         col.setSpacing(18)
         head = PageHeader("Integrations",
                           "Connect Microsoft Office, Google Workspace, Adobe, messaging, accounting, banking and government systems.")

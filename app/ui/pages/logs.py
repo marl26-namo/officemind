@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 from ..icons import node_pixmap
 from ...data.integrations import CATALOG
 from ...data.sample import EXECUTIONS, STEP_NAMES
+from ..responsive import PageMargins
 from ..widgets import Badge, Card, Chips, IconButton, IconLabel, PageHeader, label
 
 TONES = {"success": ("Success", "ok"), "error": ("Failed", "err"),
@@ -56,6 +57,7 @@ class LogsPage(QWidget):
         content = QWidget()
         root = QVBoxLayout(content)
         root.setContentsMargins(32, 28, 32, 24)
+        PageMargins(self, root)
         root.setSpacing(16)
         head = PageHeader("Executions", "Every run across all workflows, with step-by-step detail.")
         head.add_action(IconButton("download", "Export", "", 14))

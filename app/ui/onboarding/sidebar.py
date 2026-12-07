@@ -66,7 +66,7 @@ class StepperSidebar(QWidget):
         self._paint_steps(p, panel)
 
         footer = QFont(self.font())
-        footer.setPixelSize(11)
+        footer.setPixelSize(theme.px(11))
         p.setFont(footer)
         p.setPen(QColor(255, 255, 255, 190))
         p.drawText(QRectF(panel.left() + 32, panel.bottom() - 52, panel.width() - 64, 28),
@@ -80,7 +80,7 @@ class StepperSidebar(QWidget):
         p.fillPath(path, QColor("#ffffff"))
         paint_logo(p, tile.adjusted(5, 5, -5, -5))
         font = QFont(self.font())
-        font.setPixelSize(18)
+        font.setPixelSize(theme.px(18))
         font.setBold(True)
         p.setFont(font)
         p.setPen(QColor("#ffffff"))
@@ -93,10 +93,10 @@ class StepperSidebar(QWidget):
         text_left = panel.left() + 32
         text_width = cx - 34 - text_left
         title_font = QFont(self.font())
-        title_font.setPixelSize(14)
+        title_font.setPixelSize(theme.px(14))
         title_font.setBold(True)
         hint_font = QFont(self.font())
-        hint_font.setPixelSize(11)
+        hint_font.setPixelSize(theme.px(11))
 
         for i, row in enumerate(rows):
             cy = row.top() + 22
@@ -143,7 +143,7 @@ class StepperSidebar(QWidget):
 
     def _paint_number(self, p: QPainter, circle: QRectF, index: int, color: QColor) -> None:
         font = QFont(self.font())
-        font.setPixelSize(14)
+        font.setPixelSize(theme.px(14))
         font.setBold(True)
         p.setFont(font)
         p.setPen(color)

@@ -181,14 +181,14 @@ class NodeItem(QGraphicsObject):
 
         # labels
         f = QFont()
-        f.setPixelSize(12)
+        f.setPixelSize(theme.px(12))
         f.setBold(True)
         p.setFont(f)
         p.setPen(theme.color("text"))
         name = QFontMetrics(f).elidedText(self.name, Qt.TextElideMode.ElideRight, NODE + 70)
         p.drawText(QRectF(-35, NODE + 8, NODE + 70, 16), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, name)
         f.setBold(False)
-        f.setPixelSize(10)
+        f.setPixelSize(theme.px(10))
         p.setFont(f)
         p.setPen(theme.color("text3"))
         sub = QFontMetrics(f).elidedText(self.subtitle, Qt.TextElideMode.ElideRight, NODE + 70)
@@ -198,7 +198,7 @@ class NodeItem(QGraphicsObject):
         for port in self.out_ports:
             y = port.pos().y()
             if port.label:
-                f.setPixelSize(10)
+                f.setPixelSize(theme.px(10))
                 p.setFont(f)
                 p.setPen(theme.color("text3"))
                 p.drawText(QRectF(NODE + 9, y - 8, 36, 16),

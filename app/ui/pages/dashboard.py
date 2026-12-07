@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ..icons import node_pixmap
 from ...data.sample import APPROVALS, CHART_DATA, CHART_DAYS, EXECUTIONS
+from ..responsive import PageMargins
 from ..widgets import (
     Badge, BarChart, Card, Chips, DonutChart, IconButton, PageHeader, StatCard,
     divider, label, legend_row, scrolled, section_title,
@@ -20,6 +21,7 @@ class DashboardPage(QWidget):
         inner = QWidget()
         col = QVBoxLayout(inner)
         col.setContentsMargins(32, 28, 32, 32)
+        PageMargins(self, col)
         col.setSpacing(20)
 
         head = PageHeader("Good evening, Alex",

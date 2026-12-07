@@ -1,8 +1,10 @@
 import sys
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from app.ui.icons import app_icon
+from app.ui.scale import clamp_scale
 from app.ui.onboarding import OnboardingWindow
 from app.ui.main_window import MainWindow
 from app.ui.theme import stylesheet, theme
@@ -13,6 +15,7 @@ def main() -> int:
     app.setApplicationName("OfficeMind")
     app.setApplicationDisplayName("OfficeMind")
     app.setWindowIcon(app_icon())
+    theme.text_pref = clamp_scale(QSettings("OfficeMind", "OfficeMindAI").value("text_size", 1.0))
     app.setStyleSheet(stylesheet(theme.t))
 
     onboarding = OnboardingWindow()

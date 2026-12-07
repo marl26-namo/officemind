@@ -26,6 +26,8 @@ from ...services.mcp.clients import CustomPathStore, DetectedClient, detect_clie
 from ...services.mcp.health import Health, check_server
 from ...services.mcp.registry import SERVERS, ServerSpec, app_installed, server_entry
 from ..icons import node_pixmap
+from ..theme import theme
+from ..responsive import PageMargins
 from ..widgets import (
     Badge, Card, Chips, EmptyState, IconButton, PageHeader, Toggle, label, scrolled,
 )
@@ -109,7 +111,7 @@ class ConfigTab(QWidget):
         self.editor = QPlainTextEdit()
         font = QFont("Cascadia Mono")
         font.setStyleHint(QFont.StyleHint.Monospace)
-        font.setPixelSize(12)
+        font.setPixelSize(theme.px(12))
         self.editor.setFont(font)
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.editor.setPlaceholderText("Paste the MCP JSON here, then press Save to AI app.")
@@ -654,6 +656,7 @@ class McpPage(QWidget):
         inner = QWidget()
         col = QVBoxLayout(inner)
         col.setContentsMargins(32, 28, 32, 32)
+        PageMargins(self, col)
         col.setSpacing(16)
         self.head = PageHeader(
             "MCP Servers",

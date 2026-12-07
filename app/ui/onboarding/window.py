@@ -19,7 +19,7 @@ class OnboardingWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Welcome to OfficeMind")
-        self.setMinimumSize(680, 520)
+        self.setMinimumSize(560, 480)
         self.resize(1200, 800)
         self.user_name = ""
         self.user_email = ""
@@ -89,8 +89,14 @@ class OnboardingWindow(QMainWindow):
         self._previous_auth_screen = "registration"
         self._open_setup(name, email)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        theme.set_window_width(self.width())
+
     # -- theme ------------------------------------------------------------------
     def _on_theme(self, name: str) -> None:
+        if not self.isVisible():     # the dashboard owns the stylesheet once it is open
+            return
         self._settings.setValue("theme", name)
         self._apply_theme()
 

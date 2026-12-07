@@ -51,7 +51,8 @@ class BuilderPage(QWidget):
     # ------------------------------------------------------------ layout
     def _build_subbar(self) -> QFrame:
         bar = QFrame(objectName="SubBar")
-        bar.setFixedHeight(56)
+        self.subbar = bar
+        bar.setFixedHeight(theme.px(56, 50))
         row = QHBoxLayout(bar)
         row.setContentsMargins(20, 0, 20, 0)
         row.setSpacing(10)
@@ -328,5 +329,6 @@ class BuilderPage(QWidget):
         self._current.set_state("running")
 
     def refresh_theme(self):
+        self.subbar.setFixedHeight(theme.px(56, 50))
         self._fill_picker()
         self.scene.update()

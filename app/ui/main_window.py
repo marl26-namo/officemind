@@ -158,7 +158,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("OfficeMind")
         self.setWindowIcon(app_icon())
         self.resize(1440, 900)
-        self.setMinimumSize(760, 520)
+        self.setMinimumSize(640, 480)
         self._collapsed = False
         self._sidebar_override: bool | None = None
         self._sidebar_mode = "main"
@@ -221,11 +221,16 @@ class MainWindow(QMainWindow):
             overlay.setGeometry(self.stack.rect())
         if hasattr(self, "search"):
             self.search.setFixedWidth(max(120, min(400, self.width() - 800)))
+        if hasattr(self, "ask_btn"):
+            self.ask_btn.setText("" if self.width() < 900 else "Ask AI")
+            self.ask_btn.setToolTip("Ask AI" if self.width() < 900 else "")
+        if hasattr(self, "theme_btn"):
+            theme.set_window_width(self.width())   # re-styles only when a breakpoint is crossed
 
     # ------------------------------------------------------------ sidebar
     def _build_sidebar(self) -> QFrame:
         self.sidebar = QFrame(objectName="Sidebar")
-        self.sidebar.setFixedWidth(240)
+        self.sidebar.setFixedWidth(self._sidebar_width(False))
         col = QVBoxLayout(self.sidebar)
         col.setContentsMargins(14, 16, 14, 14)
         col.setSpacing(8)
@@ -302,6 +307,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(b)
         return b
 
+    @staticmethod
+    def _sidebar_width(collapsed: bool) -> int:
+        """Wide enough for the labels at the current text size, never huge."""
+        return 72 if collapsed else max(220, min(300, theme.px(240)))
+
     def toggle_sidebar(self):
         self._sidebar_override = not self._collapsed
         self._set_sidebar_collapsed(self._sidebar_override)
@@ -311,7 +321,7 @@ class MainWindow(QMainWindow):
             return
         self._collapsed = collapsed
         c = collapsed
-        self.sidebar.setFixedWidth(72 if c else 240)
+        self.sidebar.setFixedWidth(self._sidebar_width(c))
         self.sidebar.layout().setContentsMargins(8 if c else 14, 16, 8 if c else 14, 14)
         self.brand_layout.setSpacing(0 if c else 8)
         for b in self.nav_buttons.values():
@@ -330,7 +340,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ top bar
     def _build_topbar(self) -> QFrame:
         bar = QFrame(objectName="TopBar")
-        bar.setFixedHeight(60)
+        self.topbar = bar
+        bar.setFixedHeight(theme.px(60, 52))
         row = QHBoxLayout(bar)
         row.setContentsMargins(24, 0, 20, 0)
         row.setSpacing(10)
@@ -433,6 +444,8 @@ class MainWindow(QMainWindow):
     def _on_theme(self, name: str):
         QApplication.instance().setStyleSheet(stylesheet(theme.t))
         self._settings.setValue("theme", name)
+        self.topbar.setFixedHeight(theme.px(60, 52))
+        self.sidebar.setFixedWidth(self._sidebar_width(self._collapsed))
         self.theme_btn.icon_name = "sun" if name == "dark" else "moon"
         self.search_action.setIcon(icon("search", theme["text3"], 16))
         self.logout_action.setIcon(icon("logout", theme["err"], 16))

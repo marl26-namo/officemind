@@ -469,7 +469,7 @@ class BarChart(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         f = QFont()
-        f.setPixelSize(11)
+        f.setPixelSize(theme.px(11))
         p.setFont(f)
         left, bottom, top = 36, 24, 8
         plot = QRectF(left, top, self.width() - left - 4, self.height() - top - bottom)
@@ -524,12 +524,12 @@ class DonutChart(QWidget):
             start += span
         f = QFont()
         f.setBold(True)
-        f.setPixelSize(26)
+        f.setPixelSize(theme.px(26))
         p.setFont(f)
         p.setPen(theme.color("text"))
         p.drawText(rect.adjusted(0, -10, 0, -10), Qt.AlignmentFlag.AlignCenter, self.cv)
         f.setBold(False)
-        f.setPixelSize(11)
+        f.setPixelSize(theme.px(11))
         p.setFont(f)
         p.setPen(theme.color("text3"))
         p.drawText(rect.adjusted(0, 28, 0, 28), Qt.AlignmentFlag.AlignCenter, self.cl)

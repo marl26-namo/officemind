@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...data.sample import EMAILS
+from ..theme import theme
 from ..widgets import (
     Avatar, Badge, Card, IconButton, IconLabel, divider, label, scrolled,
 )
@@ -28,7 +29,7 @@ DEFAULT_BODY = ("Hello,\n\nThis is a demo message body. In the real app the full
 class MailRow(QWidget):
     def __init__(self, sender, subject, preview, time, tag, tone, unread):
         super().__init__()
-        self.setFixedHeight(84)
+        self.setFixedHeight(theme.px(84, 72))
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 10, 12, 10)
         row.setSpacing(10)
@@ -92,7 +93,7 @@ class EmailPage(QWidget):
         self.list = QListWidget(objectName="MailList")
         for e in EMAILS:
             it = QListWidgetItem()
-            it.setSizeHint(QSize(0, 88))
+            it.setSizeHint(QSize(0, theme.px(88, 76)))
             self.list.addItem(it)
             self.list.setItemWidget(it, MailRow(*e))
         self.list.currentRowChanged.connect(self._show)
@@ -160,6 +161,16 @@ class EmailPage(QWidget):
 
         self.list.setCurrentRow(0)
 
+    def refresh_theme(self):
+        """Keep list rows tall enough when the text size changes."""
+        height = theme.px(88, 76)
+        for index in range(self.list.count()):
+            item = self.list.item(index)
+            item.setSizeHint(QSize(0, height))
+            row = self.list.itemWidget(item)
+            if row is not None:
+                row.setFixedHeight(theme.px(84, 72))
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._update_responsive_layout()
@@ -172,7 +183,8 @@ class EmailPage(QWidget):
         show_folders = self.width() >= 1000
         self.folders.setVisible(show_folders)
         available = self.width() - (220 if show_folders else 0)
-        self.message_list.setFixedWidth(max(240, min(400, int(available * 0.4))))
+        self.message_list.setFixedWidth(
+            max(theme.px(240, 220), min(theme.px(400, 340), int(available * 0.4))))
         margins = 16 if self.width() < 1000 else 32
         self.body.parentWidget().layout().setContentsMargins(
             margins, 24, margins, 24)
