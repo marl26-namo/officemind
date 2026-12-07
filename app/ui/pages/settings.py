@@ -11,7 +11,6 @@ from ...data.integrations import CATALOG
 from ..icons import node_pixmap
 from .approvals import ApprovalsPage
 from .documents import DocumentsPage
-from .plugin_manager import PluginManagerPage
 from .packages import FilePackagesPage
 from ..scale import TEXT_SIZES
 from ..theme import DARK, LIGHT, theme
@@ -110,7 +109,7 @@ class SettingsPage(QWidget):
         root.setSpacing(18)
         root.addWidget(PageHeader(
             "Settings & workspace",
-            "Manage preferences, integrations, plugins, documents, and approvals.",
+            "Manage preferences, workspace, documents, and approvals.",
         ))
         self.navigation = QWidget()
         nav_layout = QVBoxLayout(self.navigation)
@@ -131,7 +130,6 @@ class SettingsPage(QWidget):
                 ("billing", "Billing", "card", self._billing),
             ]),
             ("WORKSPACE", [
-                ("plugins", "Plugin Manager", "code", PluginManagerPage),
                 ("connections", "Connections", "link", self._connections),
                 ("approvals", "Approvals", "check", ApprovalsPage),
                 ("documents", "Documents", "file", DocumentsPage),

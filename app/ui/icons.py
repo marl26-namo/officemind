@@ -19,18 +19,6 @@ BRAND_DIR = ASSET_DIR / "brands"
 NODE_ICONS_DIR = ASSET_DIR / "nodes_icons"
 APP_ICON_PATH = ASSET_DIR / "officemind.svg"
 NODE_ICON_FILES = {
-    "word": "microsoft_office_word.png",
-    "excel": "excel.png",
-    "powerpoint": "powerpoint.png",
-    "outlook": "email.png",
-    "teams": "ms_teams.png",
-    "onedrive": "onedrive.png",
-    "sharepoint": "microsoft_sharepoint.png",
-    "gmail": "google_gmail.png",
-    "gdrive": "google-drive.png",
-    "gdocs": "googledocs.png",
-    "gsheets": "sheet.png",
-    "gcalendar": "google_calendar.png",
     "whatsapp": "whatsapp.png",
     "slack": "icons8-slack-24.png",
     "telegram": "telegram_icon.png",

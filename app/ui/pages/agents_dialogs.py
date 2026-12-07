@@ -4,13 +4,13 @@ from __future__ import annotations
 import json
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
+    QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QVBoxLayout, QStackedWidget, QPushButton, QWidget,
 )
 
 from ...agents.channels import SECRET_NAMES, ChannelConfig
 from ...agents.store import CHANNELS, OrgStore, ValidationError
-from ...agents.workflows import WorkflowError, validate_workflows
+from ...agents.workflows import TEMPLATES, WorkflowError, validate_workflows, template_for
 
 
 def _buttons(dialog: QDialog) -> QDialogButtonBox:
@@ -18,6 +18,66 @@ def _buttons(dialog: QDialog) -> QDialogButtonBox:
     box.accepted.connect(dialog.accept)
     box.rejected.connect(dialog.reject)
     return box
+
+
+class AgentSetupDialog(QDialog):
+    """Three-step guided setup for creating an organisation AI agent."""
+    def __init__(self, store: OrgStore, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.setWindowTitle("Create AI agent")
+        self.setMinimumSize(540, 430)
+        self.stack = QStackedWidget()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(26, 24, 26, 22)
+        root.addWidget(QLabel("Create an AI agent"))
+        self.progress = QLabel("STEP 1 OF 3  ·  Assign employee")
+        self.progress.setObjectName("SectionLabel")
+        root.addWidget(self.progress)
+        people = store.list_employees()
+        first = QWidget(); f1 = QFormLayout(first)
+        self.employee = QComboBox()
+        for person in people:
+            self.employee.addItem(f"{person['name']} — {person['position']}", person['id'])
+        self.role = QComboBox(); self.role.setEditable(True); self.role.addItems([*TEMPLATES, "Custom"]); self.role.setCurrentText("Secretary")
+        f1.addRow("Employee", self.employee); f1.addRow("Starting role", self.role)
+        second = QWidget(); f2 = QVBoxLayout(second)
+        f2.addWidget(QLabel("Review the agent setup"))
+        self.summary = QLabel(); self.summary.setWordWrap(True); f2.addWidget(self.summary)
+        f2.addWidget(QLabel("The selected role supplies starter workflows. You can customise each workflow after creation."))
+        third = QWidget(); f3 = QVBoxLayout(third)
+        f3.addWidget(QLabel("Ready to create this agent?"))
+        f3.addWidget(QLabel("The agent will be linked to the employee's contact details and will appear in Your agents."))
+        for page in (first, second, third): self.stack.addWidget(page)
+        root.addWidget(self.stack, 1)
+        buttons = QHBoxLayout(); self.cancel = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel); self.cancel.rejected.connect(self.reject)
+        self.back = QPushButton("Back"); self.back.clicked.connect(self._back)
+        self.next = QPushButton("Continue"); self.next.clicked.connect(self._next)
+        buttons.addWidget(self.cancel); buttons.addStretch(); buttons.addWidget(self.back); buttons.addWidget(self.next); root.addLayout(buttons)
+        self._step = 0; self._sync()
+
+    def _sync(self):
+        self.stack.setCurrentIndex(self._step)
+        self.progress.setText(("STEP 1 OF 3  ·  Assign employee", "STEP 2 OF 3  ·  Review workflows", "STEP 3 OF 3  ·  Confirm")[self._step])
+        self.back.setVisible(self._step > 0)
+        self.next.setText("Create agent" if self._step == 2 else "Continue")
+        if self._step == 1:
+            person = self.employee.currentText() or "No employee selected"
+            role = self.role.currentText().strip() or "Custom"
+            self.summary.setText(f"Employee: {person}\nRole: {role}\nStarter workflows: {len(template_for(role))}")
+
+    def _back(self): self._step = max(0, self._step - 1); self._sync()
+
+    def _next(self):
+        if self._step == 0 and self.employee.currentData() is None:
+            QMessageBox.warning(self, "Employee required", "Add an employee before creating an agent."); return
+        if self._step < 2:
+            self._step += 1; self._sync(); return
+        try:
+            self.store.create_agent(self.employee.currentData(), self.role.currentText().strip() or "Custom", template_for(self.role.currentText().strip()))
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Can't create agent", str(exc)); return
+        self.accept()
 
 
 class EmployeeDialog(QDialog):

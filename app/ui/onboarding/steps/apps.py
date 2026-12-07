@@ -9,17 +9,17 @@ from app.ui.widgets import label
 
 from .base import WizardStep, make_section
 
-SUGGESTED_APPS = ["outlook", "gmail", "gdrive", "gsheets", "word", "excel",
-                  "slack", "teams", "whatsapp", "quickbooks", "stripe", "acrobat"]
+SUGGESTED_APPS = ["tnm_mpamba", "airtel_money", "national_bank_mw", "fdh_bank",
+                  "postgresql", "mysql", "supabase", "http_api", "whatsapp", "sms", "slack", "openai"]
 COLUMNS = 3
 
 
 class AppsStep(WizardStep):
     key = "apps"
     nav_title = "Connect your apps"
-    nav_hint = "Mail, files and chat"
-    title = "Connect your everyday apps"
-    subtitle = "Pick the tools you want OfficeMind to work with. You can add more any time."
+    nav_hint = "Payments, databases and APIs"
+    title = "Connect your services"
+    subtitle = "Choose mobile money, banking, databases and API services. Google ecosystem tools are installed as plugins."
 
     def __init__(self):
         super().__init__()

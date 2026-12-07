@@ -143,7 +143,7 @@ class SetupWizardTests(OnboardingTestCase):
         self.assertEqual(wizard.current_section, "Region")
         wizard.next()
         self.assertEqual(wizard.current_step_key, "apps")
-        wizard.steps[2].tiles["gmail"].click()
+        wizard.steps[2].tiles["tnm_mpamba"].click()
         wizard.steps[2].tiles["slack"].click()
         wizard.next()
         self.assertEqual(wizard.current_step_key, "ai")
@@ -157,7 +157,7 @@ class SetupWizardTests(OnboardingTestCase):
         result = self.completed[0]
         self.assertEqual(result["kind"], "personal")
         self.assertEqual(result["name"], "Alex's workspace")
-        self.assertEqual(result["apps"], ["gmail", "slack"])
+        self.assertEqual(result["apps"], ["tnm_mpamba", "slack"])
         self.assertEqual(result["ai_provider"], "gemini")
         self.assertEqual(result["user_email"], "alex@example.com")
         self.assertEqual(result["invites"], [])

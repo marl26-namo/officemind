@@ -16,15 +16,15 @@ SUGGESTIONS = [
     "Summarise unread invoices every morning",
     "Reply to WhatsApp price questions",
     "File my monthly VAT return draft",
-    "Turn meeting notes into a Word report",
+    "Create a polished report, spreadsheet or PDF with Python",
 ]
 
 PLAN = [
-    ("gmail", "Gmail trigger", "Watch for new invoice emails"),
-    ("ai_agent", "AI extraction", "Read supplier, amount, due date"),
-    ("if", "Amount check", "Over 5,000 goes to approval"),
-    ("teams", "Teams approval", "Ask the finance manager"),
-    ("quickbooks", "QuickBooks", "Create the bill once approved"),
+    ("webhook", "Payment webhook", "Receive a payment event"),
+    ("ai_agent", "AI validation", "Validate amount and payment details"),
+    ("if", "Verification check", "Route verified transactions"),
+    ("tnm_mpamba", "TNM Mpamba", "Send or reconcile mobile money"),
+    ("postgresql", "PostgreSQL", "Record the transaction"),
 ]
 
 

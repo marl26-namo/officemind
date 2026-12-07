@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.agents.store import OrgStore
 from app.ui.pages.agents import AgentsPage
+from app.ui.pages.agents_dialogs import AgentSetupDialog
 
 
 class AgentsPageTests(unittest.TestCase):
@@ -27,19 +28,24 @@ class AgentsPageTests(unittest.TestCase):
         self.page = AgentsPage(store=self.store)
         self.addCleanup(self.page.close)
 
+    def create_agent(self, employee_id):
+        dialog = AgentSetupDialog(self.store)
+        dialog.employee.setCurrentIndex(dialog.employee.findData(employee_id))
+        dialog.role.setCurrentText("Secretary")
+        dialog._next()
+        dialog._next()
+        dialog._next()
+        dialog.close()
+        self.page._refresh_all()
+
     def test_create_agent_for_selected_employee_uses_role_template(self):
-        index = self.page.agent_employee.findData(self.sec)
-        self.page.agent_employee.setCurrentIndex(index)
-        self.page.agent_role.setCurrentText("Secretary")
-        self.page._create_agent()
+        self.create_agent(self.sec)
         agent = self.store.agent_for(self.sec)
         self.assertEqual(agent["role"], "Secretary")
         self.assertIn("leave_request", [w["id"] for w in agent["workflows"]])
-        self.assertEqual(self.page.agent_employee.findData(self.sec), -1)  # now has an agent
 
     def test_workflow_toggle_persists(self):
-        self.page.agent_employee.setCurrentIndex(self.page.agent_employee.findData(self.sec))
-        self.page._create_agent()
+        self.create_agent(self.sec)
         agent = self.store.agent_for(self.sec)
         self.page._toggle_workflow(agent["id"], "leave_request", False)
         flows = {w["id"]: w["enabled"] for w in self.store.agent_for(self.sec)["workflows"]}

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
-    QBoxLayout, QComboBox, QHBoxLayout, QMessageBox, QVBoxLayout, QWidget,
+    QHBoxLayout, QMessageBox, QVBoxLayout, QWidget,
 )
 
 from ...agents import channels
@@ -13,10 +13,9 @@ from ...agents.engine import Engine
 from ...agents.intents import request_code
 from ...agents.runtime import AgentRuntime
 from ...agents.store import OrgStore, ValidationError
-from ...agents.workflows import TEMPLATES, template_for
 from ..responsive import PageMargins
 from ..widgets import Badge, Card, IconButton, PageHeader, Toggle, label, scrolled
-from .agents_dialogs import ChannelsDialog, EmployeeDialog, WorkflowDialog
+from .agents_dialogs import AgentSetupDialog, ChannelsDialog, EmployeeDialog, WorkflowDialog
 
 STATUS_TONE = {"approved": "ok", "pending": "warn", "collecting": "info",
                "rejected": "err", "cancelled": "neutral", "stalled": "err"}
@@ -90,25 +89,15 @@ class AgentsPage(QWidget):
         self.staff_card.body.addLayout(self.staff_list)
         col.addWidget(self.staff_card)
 
-        # ---- create agent
+        # ---- create agent (guided modal)
         create = Card(18, 12)
         create.body.addWidget(label("Create an agent", "h2"))
         create.body.addWidget(label(
-            "Pick the employee and a starting role. The role sets the first workflows, which you can "
-            "switch on or off and edit per agent.", "caption", True))
-        fields = QHBoxLayout()
-        self.agent_employee = QComboBox()
-        self.agent_role = QComboBox()
-        self.agent_role.setEditable(True)
-        self.agent_role.addItems([*TEMPLATES, "Custom"])
-        self.agent_role.setCurrentText("Secretary")
-        fields.addWidget(self.agent_employee, 1)
-        fields.addWidget(self.agent_role, 1)
-        self._stackable = [fields]
-        create.body.addLayout(fields)
-        create_btn = IconButton("plus", "Create agent", "primary", 14)
+            "Use a guided three-step setup to assign an employee, choose a role and review starter workflows.",
+            "caption", True))
+        create_btn = IconButton("plus", "Create AI agent", "primary", 14)
         create_btn.clicked.connect(self._create_agent)
-        create.body.addWidget(create_btn, 0, Qt.AlignmentFlag.AlignRight)
+        create.body.addWidget(create_btn, 0, Qt.AlignmentFlag.AlignLeft)
         col.addWidget(create)
 
         # ---- agents
@@ -143,7 +132,6 @@ class AgentsPage(QWidget):
     # ------------------------------------------------------------ lifecycle / layout
     def showEvent(self, event):
         super().showEvent(event)
-        self._update_responsive_layout()
         self._refresh_all()
         self._timer.start()
 
@@ -151,19 +139,8 @@ class AgentsPage(QWidget):
         super().hideEvent(event)
         self._timer.stop()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._update_responsive_layout()
-
-    def _update_responsive_layout(self):
-        direction = (QBoxLayout.Direction.TopToBottom if self.width() < 760
-                     else QBoxLayout.Direction.LeftToRight)
-        for row in self._stackable:
-            row.setDirection(direction)
-
     def _refresh_all(self):
         self._render_staff()
-        self._render_agent_picker()
         self._render_agents()
         self._refresh_live()
 
@@ -255,22 +232,10 @@ class AgentsPage(QWidget):
         self._refresh_all()
 
     # ------------------------------------------------------------ agents
-    def _render_agent_picker(self):
-        self.agent_employee.clear()
-        for person in self.store.list_employees():
-            if not self.store.agent_for(person["id"]):
-                self.agent_employee.addItem(f"{person['name']} - {person['position']}", person["id"])
-        if self.agent_employee.count() == 0:
-            self.agent_employee.addItem("(every employee already has an agent)", "")
-
     def _create_agent(self):
-        emp_id, role = self.agent_employee.currentData(), self.agent_role.currentText().strip()
-        try:
-            self.store.create_agent(emp_id or "", role, template_for(role))
-        except ValidationError as exc:
-            QMessageBox.warning(self, "Can't create agent", str(exc))
-            return
-        self._refresh_all()
+        dialog = AgentSetupDialog(self.store, self)
+        if dialog.exec():
+            self._refresh_all()
 
     def _render_agents(self):
         _clear(self.agent_list)
