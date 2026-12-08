@@ -5,7 +5,8 @@ import json
 
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QVBoxLayout, QStackedWidget, QPushButton, QWidget,
+    QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QVBoxLayout, QStackedWidget, QPushButton,
+    QTabWidget, QWidget,
 )
 
 from ...agents.channels import SECRET_NAMES, ChannelConfig
@@ -175,50 +176,76 @@ class ChannelsDialog(QDialog):
         self.store = store
         self.cfg = ChannelConfig.load(store)
         self.setWindowTitle("Channels")
-        self.setMinimumWidth(480)
-        form = QFormLayout()
+        self.setMinimumSize(520, 460)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
         self.fields: dict[str, QLineEdit] = {}
-        for key, caption in (("smtp_host", "SMTP server"), ("smtp_user", "SMTP user"),
-                             ("mail_from", "Send mail as"), ("imap_host", "IMAP server"),
-                             ("imap_user", "IMAP user (the agents' mailbox)"),
-                             ("whatsapp_phone_id", "WhatsApp phone number ID"),
-                             ("webhook_host", "Webhook listen address")):
-            self.fields[key] = QLineEdit(str(getattr(self.cfg, key)))
-            form.addRow(caption, self.fields[key])
+
+        email_out = QWidget()
+        email_out_form = QFormLayout(email_out)
+        email_out_form.addRow("SMTP server", self._field("smtp_host"))
+        email_out_form.addRow("SMTP user", self._field("smtp_user"))
+        email_out_form.addRow("Send mail as", self._field("mail_from"))
         self.smtp_port = QSpinBox()
         self.smtp_port.setRange(1, 65535)
         self.smtp_port.setValue(self.cfg.smtp_port)
+        email_out_form.addRow("SMTP port", self.smtp_port)
         self.security = QComboBox()
         self.security.addItems(["starttls", "ssl", "none"])
         self.security.setCurrentText(self.cfg.smtp_security)
+        email_out_form.addRow("SMTP security", self.security)
+        self.secret_fields: dict[str, QLineEdit] = {}
+        self._secret_field(email_out_form, "smtp_password", "SMTP password")
+        self.tabs.addTab(email_out, "1. Email out")
+
+        email_in = QWidget()
+        email_in_form = QFormLayout(email_in)
+        email_in_form.addRow("IMAP server", self._field("imap_host"))
+        email_in_form.addRow("IMAP user (the agents' mailbox)",
+                             self._field("imap_user"))
+        self._secret_field(email_in_form, "imap_password", "IMAP password")
+        self.require_auth = QCheckBox("Only accept mail that passed SPF/DKIM (recommended)")
+        self.require_auth.setChecked(self.cfg.require_mail_auth)
+        email_in_form.addRow("", self.require_auth)
+        self.tabs.addTab(email_in, "2. Email in")
+
+        whatsapp = QWidget()
+        whatsapp_form = QFormLayout(whatsapp)
+        whatsapp_form.addRow("WhatsApp phone number ID",
+                             self._field("whatsapp_phone_id"))
+        whatsapp_form.addRow("Webhook listen address",
+                             self._field("webhook_host"))
         self.webhook_port = QSpinBox()
         self.webhook_port.setRange(1, 65535)
         self.webhook_port.setValue(self.cfg.webhook_port)
-        self.require_auth = QCheckBox("Only accept mail that passed SPF/DKIM (recommended)")
-        self.require_auth.setChecked(self.cfg.require_mail_auth)
-        form.addRow("SMTP port", self.smtp_port)
-        form.addRow("SMTP security", self.security)
-        form.addRow("Webhook port", self.webhook_port)
-        form.addRow("", self.require_auth)
-        self.secret_fields: dict[str, QLineEdit] = {}
-        for key, caption in (("smtp_password", "SMTP password"), ("imap_password", "IMAP password"),
-                             ("whatsapp_token", "WhatsApp access token"),
-                             ("whatsapp_app_secret", "WhatsApp app secret"),
-                             ("whatsapp_verify_token", "WhatsApp verify token")):
-            edit = QLineEdit()
-            edit.setEchoMode(QLineEdit.EchoMode.Password)
-            edit.setPlaceholderText("saved - leave blank to keep" if self.cfg.secrets.get(key) else "not set")
-            self.secret_fields[key] = edit
-            form.addRow(caption, edit)
+        whatsapp_form.addRow("Webhook port", self.webhook_port)
+        self._secret_field(whatsapp_form, "whatsapp_token", "WhatsApp access token")
+        self._secret_field(whatsapp_form, "whatsapp_app_secret", "WhatsApp app secret")
+        self._secret_field(whatsapp_form, "whatsapp_verify_token", "WhatsApp verify token")
+        self.tabs.addTab(whatsapp, "3. WhatsApp")
+
         note = QLabel("Secrets are stored in Windows Credential Manager (or set the matching "
                       "OFFICEMIND_* environment variable). Restart the service after changing channels. "
                       "Meta must reach the webhook over HTTPS: expose it through a reverse proxy or "
                       "tunnel, never by opening the listen address to the internet directly.")
         note.setWordWrap(True)
         root = QVBoxLayout(self)
-        root.addLayout(form)
+        root.addWidget(self.tabs, 1)
         root.addWidget(note)
         root.addWidget(_buttons(self))
+
+    def _field(self, key: str) -> QLineEdit:
+        edit = QLineEdit(str(getattr(self.cfg, key)))
+        self.fields[key] = edit
+        return edit
+
+    def _secret_field(self, form: QFormLayout, key: str, caption: str) -> None:
+        edit = QLineEdit()
+        edit.setEchoMode(QLineEdit.EchoMode.Password)
+        edit.setPlaceholderText("saved - leave blank to keep"
+                                if self.cfg.secrets.get(key) else "not set")
+        self.secret_fields[key] = edit
+        form.addRow(caption, edit)
 
     def accept(self) -> None:
         cfg = self.cfg
