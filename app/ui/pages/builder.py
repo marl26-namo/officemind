@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (
 
 from ..canvas import NODE, NodeItem, WorkflowScene, WorkflowView
 from ..icons import node_pixmap
-from ...data.integrations import CATALOG, CATEGORIES
+from ...data.integrations import CATALOG, CATEGORIES, DYNAMIC_CATEGORIES
+from ..integration_hub import get_hub
 from ..theme import theme
 from ..widgets import (
     Chips, EmptyState, FadeStackedWidget, IconButton, IconLabel, Toggle, label, divider,
@@ -44,6 +45,8 @@ class BuilderPage(QWidget):
         root.addWidget(self.stack, 1)
 
         self._load_demo()
+        self.hub = get_hub()
+        self.hub.changed.connect(self._integrations_changed)
         self.scene.selectionChanged.connect(lambda: None)
         theme.changed.connect(lambda _: self.scene.update())
         self.view.resized.connect(self._place_overlays)
@@ -154,18 +157,41 @@ class BuilderPage(QWidget):
 
     def _fill_picker(self):
         self.plist.clear()
-        for cat in CATEGORIES:
-            header = QListWidgetItem(("Core nodes" if cat == "Core" else cat).upper())
+        for cat in CATEGORIES + DYNAMIC_CATEGORIES:
+            items = [it for it in CATALOG.values() if it.category == cat]
+            if not items:
+                continue
+            title = {"Core": "Core nodes", "Plugins": "Your plugins",
+                     "Custom": "Your integrations"}.get(cat, cat)
+            header = QListWidgetItem(title.upper())
             header.setFlags(Qt.ItemFlag.NoItemFlags)
             header.setData(Qt.ItemDataRole.UserRole + 1, "header")
             self.plist.addItem(header)
-            for it in CATALOG.values():
-                if it.category != cat:
-                    continue
-                row = QListWidgetItem(QIcon(node_pixmap(it.key, 30)), f"{it.name}\n{it.desc}")
-                row.setData(Qt.ItemDataRole.UserRole, it.key)
-                row.setSizeHint(QSize(0, 52))
-                self.plist.addItem(row)
+            for it in items:
+                # Installed plugins and custom integrations list one row per action
+                # so the node says what it does (for example "Gmail  ·  Send email").
+                choices = it.actions if it.dynamic and it.actions else (None,)
+                for action in choices:
+                    title_text = f"{it.name}  ·  {action}" if action else it.name
+                    row = QListWidgetItem(QIcon(node_pixmap(it.key, 30)), f"{title_text}\n{it.desc}")
+                    row.setData(Qt.ItemDataRole.UserRole, it.key)
+                    row.setData(Qt.ItemDataRole.UserRole + 2, action or "")
+                    row.setSizeHint(QSize(0, 52))
+                    self.plist.addItem(row)
+        self._filter_picker(self.search.text() if hasattr(self, "search") else "")
+
+    def _integrations_changed(self):
+        """A plugin or custom integration was added, changed or removed."""
+        stale = [n for n in self.scene.nodes() if n.key not in CATALOG]
+        if stale:
+            self.scene.clearSelection()
+            for node in stale:
+                node.setSelected(True)
+            self.scene.delete_selected()
+            self.log(f"Removed {len(stale)} step(s) whose integration was removed")
+        else:
+            self.log("Integrations updated")
+        self._fill_picker()
 
     def _filter_picker(self, text: str):
         q = text.strip().lower()
@@ -180,6 +206,7 @@ class BuilderPage(QWidget):
         key = item.data(Qt.ItemDataRole.UserRole)
         if not key:
             return
+        action = item.data(Qt.ItemDataRole.UserRole + 2) or ""
         anchor = self._picker_anchor
         connection_failed = False
         if (anchor is not None and anchor[0] in self.scene.nodes()
@@ -187,7 +214,7 @@ class BuilderPage(QWidget):
             source, out_index = anchor
             port_y = source.out_ports[out_index].pos().y()
             node = self.scene.add_node(
-                key, source.pos() + QPointF(190, port_y - NODE / 2))
+                key, source.pos() + QPointF(190, port_y - NODE / 2), subtitle=action)
             connection_failed = self.scene.connect_nodes(
                 source, node, out_index) is None
         else:
@@ -196,11 +223,11 @@ class BuilderPage(QWidget):
             ]
             if selected and selected[0].out_ports:
                 source = selected[0]
-                node = self.scene.add_node(key, source.pos() + QPointF(190, 0))
+                node = self.scene.add_node(key, source.pos() + QPointF(190, 0), subtitle=action)
                 connection_failed = self.scene.connect_nodes(source, node) is None
             else:
                 c = self.view.mapToScene(self.view.viewport().rect().center())
-                node = self.scene.add_node(key, c - QPointF(NODE / 2, NODE / 2))
+                node = self.scene.add_node(key, c - QPointF(NODE / 2, NODE / 2), subtitle=action)
         self._picker_anchor = None
         self.scene.clearSelection()
         node.setSelected(True)

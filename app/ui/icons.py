@@ -1,14 +1,16 @@
-"""Built-in vector icon set (no external files) + node / integration icons.
+"""Built-in vector icons plus node and integration icons.
 
-UI icons are drawn from inline SVG paths and re-colored per theme.
-Integration icons use an official SVG if you drop one in assets/brands/<key>.svg,
-otherwise a neutral colored monogram tile is drawn.
+UI icons are drawn from inline SVG paths and re-colored per theme. Node icons
+prefer a configured image in assets/nodes_icons, then a brand SVG, then a
+neutral colored monogram tile.
 """
 from functools import lru_cache
 from pathlib import Path
+import re
+import uuid
 
-from PySide6.QtCore import QByteArray, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QRect, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QImageReader, QPainter, QPainterPath, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from ..data.integrations import CATALOG
@@ -22,7 +24,17 @@ NODE_ICON_FILES = {
     "whatsapp": "whatsapp.png",
     "slack": "icons8-slack-24.png",
     "telegram": "telegram_icon.png",
-    "acrobat": "adobe_acrobat_logo.png",
+    "plugin_gmail": "google.png",
+    "plugin_gdrive": "google-drive.png",
+    "plugin_gsheets": "sheet.png",
+    "plugin_gcalendar": "google_calendar.png",
+    "plugin_outlook": "outlook.png",
+    "gmail": "google.png",
+    "gdrive": "google-drive.png",
+    "gdocs": "googledocs.png",
+    "gsheets": "sheet.png",
+    "gcalendar": "google_calendar.png",
+    "outlook": "outlook.png",
 }
 
 PATHS = {
@@ -134,16 +146,49 @@ def app_icon() -> QIcon:
     return QIcon(str(APP_ICON_PATH))
 
 
+def available_node_icons() -> list[str]:
+    if not NODE_ICONS_DIR.is_dir():
+        return []
+    supported = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+    return sorted(
+        path.name for path in NODE_ICONS_DIR.iterdir()
+        if path.is_file() and path.suffix.lower() in supported
+    )
+
+
+def store_node_icon(data: bytes, name: str) -> str:
+    if not data or len(data) > 5 * 1024 * 1024:
+        raise ValueError("Choose an image no larger than 5 MB.")
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+        raise ValueError("The selected file is not a readable image.")
+    reader = QImageReader(buffer)
+    size = reader.size()
+    if not size.isValid() or size.width() * size.height() > 16_000_000:
+        raise ValueError("Choose an image with dimensions no larger than 16 megapixels.")
+    image = reader.read()
+    buffer.close()
+    if image.isNull():
+        raise ValueError("The selected file is not a supported image.")
+
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(name).stem).strip("_")[:40] or "custom"
+    filename = f"custom_{stem}_{uuid.uuid4().hex[:10]}.png"
+    NODE_ICONS_DIR.mkdir(parents=True, exist_ok=True)
+    target = NODE_ICONS_DIR / filename
+    if not image.save(str(target), "PNG"):
+        raise OSError(f"Could not save icon to {target}.")
+    return filename
+
+
 @lru_cache(maxsize=512)
 def _node_pixmap(key: str, size: int, theme_name: str) -> QPixmap:
     item = CATALOG.get(key)
     px = QPixmap(size * 2, size * 2)
     px.setDevicePixelRatio(2)
     px.fill(Qt.GlobalColor.transparent)
-    if item is None:
-        return px
-    node_icon = NODE_ICON_FILES.get(key)
-    if node_icon:
+    node_icon = item.icon if item and item.icon else NODE_ICON_FILES.get(key)
+    if node_icon and Path(node_icon).name == node_icon:
         source = QPixmap(str(NODE_ICONS_DIR / node_icon))
         if not source.isNull():
             scaled = source.scaled(
@@ -154,12 +199,14 @@ def _node_pixmap(key: str, size: int, theme_name: str) -> QPixmap:
             )
             scaled.setDevicePixelRatio(2)
             return scaled
+    if item is None:
+        return px
     p = QPainter(px)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     rect = QRectF(0, 0, size, size)
-    if item.core:
+    if item.core or item.kind == "MCP server":
         g = int(size * 0.8)
         off = (size - g) // 2
         p.drawPixmap(QRect(off, off, g, g), pixmap(item.glyph, item.color, g))
@@ -168,17 +215,39 @@ def _node_pixmap(key: str, size: int, theme_name: str) -> QPixmap:
         if svg.exists():
             QSvgRenderer(str(svg)).render(p, rect)
         else:
-            path = QPainterPath()
-            path.addRoundedRect(rect, size * 0.24, size * 0.24)
-            p.fillPath(path, QColor(item.color))
-            f = QFont()
-            f.setBold(True)
-            f.setPixelSize(int(size * (0.34 if len(item.mono) > 1 else 0.46)))
-            p.setFont(f)
-            p.setPen(QColor("#ffffff"))
-            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, item.mono)
+            _paint_tile(p, rect, item.color, item.mono, size)
     p.end()
     return px
+
+
+def _paint_tile(p: QPainter, rect: QRectF, color: str, mono: str, size: int) -> None:
+    path = QPainterPath()
+    path.addRoundedRect(rect, size * 0.24, size * 0.24)
+    p.fillPath(path, QColor(color))
+    f = QFont()
+    f.setBold(True)
+    f.setPixelSize(int(size * (0.34 if len(mono) > 1 else 0.46)))
+    p.setFont(f)
+    p.setPen(QColor("#ffffff"))
+    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, mono)
+
+
+def tile_pixmap(mono: str, color: str, size: int = 40) -> QPixmap:
+    """Rounded colour tile with a monogram, for things not in the node catalog yet."""
+    px = QPixmap(size * 2, size * 2)
+    px.setDevicePixelRatio(2)
+    px.fill(Qt.GlobalColor.transparent)
+    p = QPainter(px)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    _paint_tile(p, QRectF(0, 0, size, size), color, mono, size)
+    p.end()
+    return px
+
+
+def clear_node_icon_cache() -> None:
+    """Call after the catalog changes so renamed or removed entries redraw."""
+    _node_pixmap.cache_clear()
 
 
 def node_pixmap(key: str, size: int = 40) -> QPixmap:

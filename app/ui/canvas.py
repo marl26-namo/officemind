@@ -110,7 +110,7 @@ class NodeItem(QGraphicsObject):
         self.key = key
         self.name = name or it.name
         self.subtitle = subtitle or it.name
-        self.trigger = (it.core and it.trigger) if trigger is None else trigger
+        self.trigger = ((it.core or it.dynamic) and it.trigger) if trigger is None else trigger
         self.state = "idle"
         self.hover = False
         self.edges: list[EdgeItem] = []

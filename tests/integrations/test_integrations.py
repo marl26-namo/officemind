@@ -1,0 +1,181 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.data.integrations import CATALOG, ONLINE_PLUGINS
+from app.services.integrations import (
+    INTEGRATION_TYPES, InstalledPlugins, IntegrationError, IntegrationStore,
+    actions_for, clean_config, sync_catalog, validate_integration, visible_fields,
+)
+
+
+class TypeSchemaTests(unittest.TestCase):
+    def test_every_type_has_fields_and_actions(self):
+        for name, spec in INTEGRATION_TYPES.items():
+            self.assertTrue(spec.fields, name)
+            self.assertTrue(spec.actions, name)
+            keys = [f.key for f in spec.fields]
+            self.assertEqual(len(keys), len(set(keys)), name)
+            for f in spec.fields:
+                if f.when:
+                    self.assertIn(f.when[0], keys, f"{name}.{f.key}")
+
+    def test_fields_change_with_authentication_choice(self):
+        keys = lambda v: {f.key for f in visible_fields("REST API", v)}
+        self.assertNotIn("token", keys({}))
+        self.assertIn("token", keys({"auth": "Bearer token"}))
+        self.assertTrue({"username", "password"} <= keys({"auth": "Basic"}))
+        self.assertTrue({"header_name", "api_key"} <= keys({"auth": "API key"}))
+
+    def test_mcp_connection_switches_url_for_tunnel(self):
+        self.assertIn("url", {f.key for f in visible_fields("MCP server", {})})
+        tunnel = {f.key for f in visible_fields("MCP server", {"connection": "Tunnel"})}
+        self.assertIn("tunnel", tunnel)
+        self.assertNotIn("url", tunnel)
+
+
+class ValidationTests(unittest.TestCase):
+    def test_name_is_required_and_unique(self):
+        errors = validate_integration("REST API", " ", {"url": "https://a.example/v1"})
+        self.assertIn("name", errors)
+        errors = validate_integration("REST API", "crm", {"url": "https://a.example/v1"}, ["CRM"])
+        self.assertIn("name", errors)
+
+    def test_required_url_and_json(self):
+        errors = validate_integration("REST API", "X", {"url": "ftp://a.example", "headers": "[1]"})
+        self.assertIn("url", errors)
+        self.assertIn("headers", errors)
+        self.assertEqual({}, validate_integration(
+            "REST API", "X", {"url": "https://a.example", "headers": '{"A": "b"}'}))
+
+    def test_hidden_fields_are_not_required(self):
+        values = {"connection": "Tunnel", "tunnel": "dev", "auth": "None"}
+        self.assertEqual({}, validate_integration("MCP server", "Local", values))
+
+    def test_required_secret_when_auth_selected(self):
+        errors = validate_integration(
+            "REST API", "X", {"url": "https://a.example", "auth": "Bearer token"})
+        self.assertIn("token", errors)
+
+    def test_localhost_http_allowed_other_http_not(self):
+        ok = validate_integration("REST API", "X", {"url": "http://localhost:8000/api"})
+        bad = validate_integration("REST API", "X", {"url": "http://example.com"})
+        self.assertEqual({}, ok)
+        self.assertIn("url", bad)
+
+    def test_webhook_path_must_start_with_slash(self):
+        errors = validate_integration(
+            "Webhook", "Orders", {"direction": "Incoming (trigger)", "path": "orders"})
+        self.assertIn("path", errors)
+
+    def test_unknown_type(self):
+        self.assertIn("type", validate_integration("Nope", "X", {}))
+
+    def test_clean_config_drops_hidden_values(self):
+        config = clean_config("REST API", {
+            "url": " https://a.example ", "auth": "Basic", "username": "u",
+            "password": "p", "token": "stale"})
+        self.assertNotIn("token", config)
+        self.assertEqual(config["url"], "https://a.example")
+        self.assertEqual(config["method"], "GET")
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / "custom_integrations.json"
+
+    def test_add_update_remove_round_trip(self):
+        store = IntegrationStore(self.path)
+        rec = store.add("CRM", "REST API", "Our CRM", {"url": "https://crm.example/api"})
+        self.assertEqual(IntegrationStore(self.path).get(rec["id"])["name"], "CRM")
+        store.update(rec["id"], "CRM v2", "REST API", "", {"url": "https://crm.example/v2"})
+        self.assertEqual(IntegrationStore(self.path).items()[0]["config"]["url"],
+                         "https://crm.example/v2")
+        store.remove(rec["id"])
+        self.assertEqual(IntegrationStore(self.path).items(), [])
+
+    def test_duplicate_name_rejected_but_own_name_allowed_on_update(self):
+        store = IntegrationStore(self.path)
+        a = store.add("A", "REST API", "", {"url": "https://a.example"})
+        store.add("B", "REST API", "", {"url": "https://b.example"})
+        with self.assertRaises(IntegrationError):
+            store.add("a", "REST API", "", {"url": "https://c.example"})
+        store.update(a["id"], "A", "REST API", "changed", {"url": "https://a.example"})
+
+    def test_legacy_records_are_migrated(self):
+        self.path.write_text(json.dumps([
+            {"id": "custom_old1", "name": "Ledger", "category": "Databases",
+             "description": "d", "database_type": "PostgreSQL",
+             "database_url": "postgresql://h/db"},
+            {"id": "custom_old2", "name": "Billing", "category": "APIs",
+             "description": "", "endpoint": "https://b.example/v1", "method": "POST",
+             "auth_type": "Bearer token", "auth_value": "abc", "headers": "", "body": ""},
+        ]), encoding="utf-8")
+        items = {i["name"]: i for i in IntegrationStore(self.path).items()}
+        self.assertEqual(items["Ledger"]["type"], "Database")
+        self.assertEqual(items["Ledger"]["config"]["connection"], "postgresql://h/db")
+        self.assertEqual(items["Billing"]["type"], "REST API")
+        self.assertEqual(items["Billing"]["config"]["token"], "abc")
+        self.assertEqual(items["Billing"]["id"], "custom_old2")
+
+    def test_corrupt_file_is_kept_as_backup(self):
+        self.path.write_text("{not json", encoding="utf-8")
+        self.assertEqual(IntegrationStore(self.path).items(), [])
+        self.assertTrue(self.path.with_suffix(".json.bak").exists())
+
+    def test_installed_plugins_persist_and_ignore_unknown_keys(self):
+        path = Path(self.dir.name) / "plugins.json"
+        path.write_text(json.dumps(["plugin_gmail", "bogus"]), encoding="utf-8")
+        state = InstalledPlugins(path)
+        self.assertEqual(state.keys(), {"plugin_gmail"})
+        state.set_installed("plugin_github", True)
+        self.assertEqual(InstalledPlugins(path).keys(), {"plugin_gmail", "plugin_github"})
+        with self.assertRaises(KeyError):
+            state.set_installed("bogus", True)
+
+
+class CatalogSyncTests(unittest.TestCase):
+    def tearDown(self):
+        sync_catalog([], set())
+
+    def test_installed_plugin_and_custom_become_nodes(self):
+        first = ONLINE_PLUGINS[0]
+        record = {"id": "custom_x1", "name": "Orders hook", "type": "Webhook",
+                  "description": "", "config": {"direction": "Incoming (trigger)", "path": "/o"}}
+        sync_catalog([record], {first.key})
+        self.assertEqual(CATALOG[first.key].category, "Online apps")
+        self.assertEqual(CATALOG[first.key].actions, first.actions)
+        self.assertTrue(CATALOG["custom_x1"].trigger)
+        self.assertEqual(CATALOG["custom_x1"].actions, ("Receive event",))
+        self.assertEqual(CATALOG["custom_x1"].category, "Custom")
+
+    def test_uninstall_and_remove_take_nodes_out_of_the_catalog(self):
+        first = ONLINE_PLUGINS[0]
+        sync_catalog([], {first.key})
+        sync_catalog([], set())
+        self.assertNotIn(first.key, CATALOG)
+
+    def test_sync_never_touches_builtin_items(self):
+        before = {k for k, v in CATALOG.items() if not v.dynamic}
+        sync_catalog([], {ONLINE_PLUGINS[0].key})
+        self.assertTrue(before <= set(CATALOG))
+
+    def test_mcp_servers_use_the_plug_icon_and_online_apps_group(self):
+        record = {"id": "custom_m1", "name": "Docs server", "type": "MCP server",
+                  "description": "", "config": {"connection": "Server URL", "url": "https://m.example.test/mcp"}}
+        sync_catalog([record], set())
+        self.assertEqual(CATALOG["custom_m1"].glyph, "plug")
+        self.assertEqual(INTEGRATION_TYPES["MCP server"].category, "Online apps")
+
+    def test_google_sheets_is_offered(self):
+        self.assertIn("Google Sheets", [p.name for p in ONLINE_PLUGINS])
+
+    def test_outgoing_webhook_action(self):
+        self.assertEqual(actions_for("Webhook", {"direction": "Outgoing (action)"}), ("Send event",))
+
+
+if __name__ == "__main__":
+    unittest.main()

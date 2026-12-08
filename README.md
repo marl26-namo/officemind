@@ -47,6 +47,7 @@ tests/
 ├── ai/
 ├── packages/
 ├── plugins/
+├── integrations/             # integration types, validation, storage, node catalog
 ├── ui/                       # sign-in, setup wizard, sidebar, logs
 └── workflows/
 plugin_sdk/                   # plugin protocol, examples and author guide
@@ -75,6 +76,28 @@ workstation) with the admin UI in `app/ui/pages/agents.py`.
   WhatsApp only allows free-form replies within 24 hours of a person's last message.
 - **Run headless**: `python -m app.agents.runtime path/to/agents.db`
 - Tests: `python -m unittest discover tests/agents`
+
+## Integrations and workflow nodes
+
+There is one place for everything you connect: the **Integrations** page (`app/ui/pages/marketplace.py`,
+plug icon in the sidebar). The separate Plugins page is gone.
+
+- **Online apps**: Gmail, Google Drive, Google Sheets, Google Calendar, Outlook Email, GitHub and
+  Booking.com are cards you **Add** or **Remove**. MCP servers live in the same "Online apps" group.
+- **Add menu**: *Add MCP server*, *Add custom integration*, and *Local plugin packages...* (the
+  `.zip` / `.ofmplugin` manager that used to be the Plugins page, now a dialog).
+- **Custom integrations** (`integration_dialog.py`): *Name* is a plain text box and the only
+  drop-down is the **type**. Each type shows only its own settings, defined in `INTEGRATION_TYPES`
+  (`app/services/integrations.py`): MCP server, REST API, Webhook, OAuth app, Database, Mobile money
+  and Online banking. MCP servers use the plug icon.
+- **Workflow nodes**: everything added is published to the node catalog (`sync_catalog`) and appears
+  in the workflow picker, one row per action. An incoming Webhook is a trigger. Removing an
+  integration removes its nodes from the canvas.
+- `app/ui/integration_hub.py` is shared by the Integrations page and the builder.
+- Addresses in `ONLINE_PLUGINS` (`app/data/integrations.py`) are placeholders; replace them with real
+  server URLs. Settings are stored in the app data folder (`custom_integrations.json`,
+  `installed_plugins.json`); files from older versions are migrated.
+- Tests: `python -m unittest discover tests/integrations`
 
 ## Sign-in and setup
 

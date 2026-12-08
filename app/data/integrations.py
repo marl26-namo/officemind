@@ -15,6 +15,23 @@ class Integration:
     trigger: bool = False
     outputs: tuple = ("",)
     connected: bool = False
+    # Filled in for plugins and custom integrations registered at runtime.
+    kind: str = ""              # integration type, e.g. "MCP server"
+    url: str = ""               # remote server / endpoint shown to the person
+    actions: tuple = ()         # what a workflow node can do with it
+    dynamic: bool = False       # added at runtime (installed plugin or custom)
+    icon: str = ""              # optional filename in assets/nodes_icons
+
+
+@dataclass(frozen=True)
+class OnlinePlugin:
+    """A plugin that lives on a remote server (for example an MCP server)."""
+    key: str
+    name: str
+    desc: str
+    url: str
+    color: str
+    actions: tuple
 
 
 def _app(key, name, cat, desc, color, mono=None, connected=False, trigger=False):
@@ -64,4 +81,33 @@ _ITEMS = [
 
 
 CATALOG = {i.key: i for i in _ITEMS}
-CATEGORIES = ["Core", "Mobile Money", "Online Banking", "Databases", "APIs", "Messaging", "AI"]
+CATEGORIES = ["Core", "Mobile Money", "Online Banking", "Databases", "APIs", "Online apps", "Messaging", "AI"]
+# Groups that only exist once something is installed or added; the workflow
+# picker shows them after the built-in categories.
+DYNAMIC_CATEGORIES = ["Custom"]
+
+# Online apps and MCP servers offered on the Integrations page. The URLs are placeholders:
+# replace each with the real server address of the service you connect to.
+ONLINE_PLUGINS = [
+    OnlinePlugin("plugin_gmail", "Gmail", "Read and manage Gmail",
+                 "https://mcp.example.com/gmail", "#d93025",
+                 ("Read emails", "Send email", "Add label")),
+    OnlinePlugin("plugin_gdrive", "Google Drive", "Drive, Docs, Sheets or Slides",
+                 "https://mcp.example.com/drive", "#1a73e8",
+                 ("Find file", "Read file", "Create document")),
+    OnlinePlugin("plugin_gsheets", "Google Sheets", "Read, update and append spreadsheet rows",
+                 "https://mcp.example.com/sheets", "#188038",
+                 ("Read rows", "Append row", "Update cell")),
+    OnlinePlugin("plugin_gcalendar", "Google Calendar", "Manage Google Calendar events",
+                 "https://mcp.example.com/calendar", "#4285f4",
+                 ("List events", "Create event")),
+    OnlinePlugin("plugin_outlook", "Outlook Email", "Triage Outlook inboxes",
+                 "https://mcp.example.com/outlook", "#0f6cbd",
+                 ("Read inbox", "Send reply")),
+    OnlinePlugin("plugin_github", "GitHub", "Triage PRs, issues, CI, and publishing",
+                 "https://mcp.example.com/github", "#24292f",
+                 ("List issues", "Comment on pull request", "Check CI status")),
+    OnlinePlugin("plugin_booking", "Booking.com", "Search and book stays",
+                 "https://mcp.example.com/booking", "#003b95",
+                 ("Search stays",)),
+]

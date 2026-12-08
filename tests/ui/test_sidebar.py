@@ -9,7 +9,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel
 
-from app.data.integrations import CATALOG
+from app.data.integrations import CATALOG, ONLINE_PLUGINS
 from app.ui.main_window import MainWindow
 from app.ui.icons import (
     APP_ICON_PATH, BRAND_DIR, NODE_ICONS_DIR, NODE_ICON_FILES, node_pixmap,
@@ -36,7 +36,9 @@ class SidebarTests(unittest.TestCase):
         self.assertTrue(BRAND_DIR.is_dir())
 
     def test_matching_node_icons_use_assets(self):
-        self.assertTrue(set(NODE_ICON_FILES).issubset(CATALOG))
+        icon_keys = (set(CATALOG) | {plugin.key for plugin in ONLINE_PLUGINS}
+                     | {"gmail", "gdrive", "gdocs", "gsheets", "gcalendar", "outlook"})
+        self.assertTrue(set(NODE_ICON_FILES).issubset(icon_keys))
         self.assertEqual(
             set(NODE_ICON_FILES.values()),
             {path.name for path in NODE_ICONS_DIR.glob("*.png")},
@@ -53,6 +55,19 @@ class SidebarTests(unittest.TestCase):
                 )
                 expected.setDevicePixelRatio(2)
                 self.assertEqual(node_pixmap(key, 32).toImage(), expected.toImage())
+
+    def test_uninstalled_gmail_plugin_uses_existing_google_icon(self):
+        source = QPixmap(str(NODE_ICONS_DIR / "google.png"))
+        expected = source.scaled(
+            64, 64, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        expected.setDevicePixelRatio(2)
+        self.assertEqual(node_pixmap("plugin_gmail", 32).toImage(), expected.toImage())
+        marketplace = self.window.pages["marketplace"]
+        gmail_card = next(card for card in marketplace.custom_cards
+                          if card.it.key == "plugin_gmail")
+        self.assertFalse(gmail_card.findChildren(QLabel)[0].pixmap().isNull())
 
     def test_sidebar_auto_collapses_when_window_is_narrow(self):
         self.window.resize(1100, 700)

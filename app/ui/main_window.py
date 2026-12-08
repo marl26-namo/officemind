@@ -14,7 +14,6 @@ from .pages.dashboard import DashboardPage
 from .pages.email import EmailPage
 from .pages.logs import LogsPage
 from .pages.marketplace import MarketplacePage
-from .pages.plugin_manager import PluginManagerPage
 from .pages.settings import SettingsPage
 from .theme import stylesheet, theme
 from .widgets import Avatar, FadeStackedWidget, IconButton, LogoMark, NavButton, label
@@ -24,8 +23,7 @@ NAV = [
                    ("builder", "Workflows", "workflow")]),
     ("AI STUDIO", [("assistant", "AI Assistant", "sparkles"),
                    ("agents", "AI Agents", "users")]),
-    ("CONNECT", [("marketplace", "Integrations", "store"),
-                ("plugin_manager", "Plugins", "plug")]),
+    ("CONNECT", [("marketplace", "Integrations", "plug")]),
     ("OPERATIONS", [("email", "Email", "mail"),
                     ("logs", "Executions", "list")]),
 ]
@@ -178,7 +176,7 @@ class MainWindow(QMainWindow):
         self.stack = FadeStackedWidget()
         for key, cls in [("dashboard", DashboardPage), ("builder", BuilderPage),
                          ("assistant", AssistantPage), ("agents", AgentsPage),
-                         ("marketplace", MarketplacePage), ("plugin_manager", PluginManagerPage),
+                         ("marketplace", MarketplacePage),
                          ("email", EmailPage),
                          ("logs", LogsPage)]:
             self.pages[key] = cls()

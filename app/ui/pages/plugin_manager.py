@@ -55,8 +55,8 @@ class PluginManagerPage(QWidget):
         root.setContentsMargins(32, 28, 32, 28)
         PageMargins(self, root)
         root.setSpacing(16)
-        header = PageHeader("Plugins",
-                            "Install, enable and manage plugin packages for online services and connected apps, including Google ecosystem tools.")
+        header = PageHeader("Local plugin packages",
+                            "Install, enable and manage plugin packages that run on this computer.")
         add_button = IconButton("plus", "Install / update", "primary", 14)
         add_button.clicked.connect(self._install)
         header.add_action(add_button)
