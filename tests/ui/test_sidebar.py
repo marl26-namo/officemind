@@ -80,6 +80,18 @@ class SidebarTests(unittest.TestCase):
         self.assertFalse(self.window._collapsed)
         self.assertEqual(self.window.sidebar.width(), 240)
 
+    def test_dropdown_items_indent_with_their_icons(self):
+        group = self.window.nav_groups["WORKSPACE"]
+        self.assertEqual(group.layout().contentsMargins().left(), 12)
+        self.assertFalse(self.window.nav_buttons["dashboard"].icon().isNull())
+
+        self.window._set_sidebar_collapsed(True)
+        self.assertEqual(group.layout().contentsMargins().left(), 0)
+        self.assertFalse(self.window.nav_buttons["dashboard"].icon().isNull())
+
+        self.window._set_sidebar_collapsed(False)
+        self.assertEqual(group.layout().contentsMargins().left(), 12)
+
     def test_main_screens_adapt_to_compact_window(self):
         self.window._sidebar_override = False
         self.window.resize(760, 520)

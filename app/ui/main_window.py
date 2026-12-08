@@ -253,6 +253,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons = {}
         self.captions: list[NavGroupButton] = []
         self.nav_groups: dict[str, QWidget] = {}
+        self.nav_group_layouts: list[QVBoxLayout] = []
         self.nav_scroll = QScrollArea()
         self.nav_scroll.setWidgetResizable(True)
         self.nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -269,8 +270,9 @@ class MainWindow(QMainWindow):
             nav_layout.addWidget(cap)
             group_content = QWidget()
             group_layout = QVBoxLayout(group_content)
-            group_layout.setContentsMargins(0, 0, 0, 0)
+            group_layout.setContentsMargins(12, 0, 0, 0)
             group_layout.setSpacing(3)
+            self.nav_group_layouts.append(group_layout)
             for key, text, ic in items:
                 self._add_nav(group_layout, key, text, ic)
             nav_layout.addWidget(group_content)
@@ -331,6 +333,8 @@ class MainWindow(QMainWindow):
         self.brand_text.setVisible(not c)
         for w in self.captions:
             w.setVisible(not c)
+        for layout in self.nav_group_layouts:
+            layout.setContentsMargins(0 if c else 12, 0, 0, 0)
         self.settings_page.set_navigation_collapsed(c)
         self.collapse_btn.setToolTip(
             "Expand sidebar (Ctrl+B)" if c else "Collapse sidebar (Ctrl+B)")
