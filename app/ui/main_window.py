@@ -181,6 +181,7 @@ class MainWindow(QMainWindow):
                          ("logs", LogsPage)]:
             self.pages[key] = cls()
             self.stack.addWidget(self.pages[key])
+        self.pages["builder"].open_agents_requested.connect(lambda: self.go("agents"))
         self.settings_page = SettingsPage()
         self.pages["settings"] = self.settings_page
         self.stack.addWidget(self.settings_page)
@@ -390,6 +391,12 @@ class MainWindow(QMainWindow):
         self.close()
 
     # ------------------------------------------------------------ behaviour
+    def set_organisation(self, name: str):
+        """Show the organisation's name in the title bar and the workflow breadcrumb."""
+        if name:
+            self.setWindowTitle(f"OfficeMind - {name}")
+        self.pages["builder"].set_organisation(name)
+
     def go(self, key: str):
         if key == "settings":
             if self._sidebar_mode != "settings":

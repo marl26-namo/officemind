@@ -23,9 +23,7 @@ def main() -> int:
 
     def open_dashboard(workspace: dict):
         dashboard = MainWindow()
-        workspace_name = workspace.get("name")
-        if workspace_name:
-            dashboard.setWindowTitle(f"OfficeMind - {workspace_name}")
+        dashboard.set_organisation(workspace.get("name") or "")
         dashboard_windows.append(dashboard)
         dashboard.show()
         onboarding.hide()

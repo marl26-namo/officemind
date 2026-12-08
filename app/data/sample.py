@@ -64,3 +64,72 @@ DOCUMENTS = [
 CHART_DAYS = ["Nov 23", "24", "25", "26", "27", "28", "29", "30", "Dec 1", "2", "3", "4", "5", "6"]
 CHART_DATA = [(62, 3), (71, 2), (84, 5), (90, 4), (77, 6), (35, 1), (28, 0),
               (88, 3), (97, 5), (104, 4), (96, 7), (112, 3), (58, 2), (41, 1)]
+
+
+# ---------------------------------------------------------------- organisation (UI demo, in memory)
+# The organisation structure drives workflows: every workflow is assigned to one
+# AI agent, and every agent stands in for one employee's job in the structure.
+
+# id, name, job title, department, reports to (employee id or "")
+EMPLOYEES = [
+    {"id": "emp-alinafe", "name": "Alinafe Chirwa", "position": "Head of Finance",
+     "department": "Finance", "manager_id": ""},
+    {"id": "emp-chipo", "name": "Chipo Banda", "position": "Finance Officer",
+     "department": "Finance", "manager_id": "emp-alinafe"},
+    {"id": "emp-grace", "name": "Grace Phiri", "position": "Tax Accountant",
+     "department": "Finance", "manager_id": "emp-alinafe"},
+    {"id": "emp-tendai", "name": "Tendai Moyo", "position": "Procurement Manager",
+     "department": "Operations", "manager_id": ""},
+    {"id": "emp-mphatso", "name": "Mphatso Nkhoma", "position": "HR Officer",
+     "department": "Human Resources", "manager_id": ""},
+    {"id": "emp-thoko", "name": "Thoko Mwale", "position": "Customer Service Lead",
+     "department": "Retail Banking", "manager_id": ""},
+]
+
+# Each agent is mapped to exactly one employee.
+AGENTS = [
+    {"id": "ag-finance", "name": "Finance Officer Agent", "employee_id": "emp-chipo"},
+    {"id": "ag-headfin", "name": "Head of Finance Agent", "employee_id": "emp-alinafe"},
+    {"id": "ag-tax", "name": "Tax Accountant Agent", "employee_id": "emp-grace"},
+    {"id": "ag-procure", "name": "Procurement Agent", "employee_id": "emp-tendai"},
+    {"id": "ag-hr", "name": "HR Officer Agent", "employee_id": "emp-mphatso"},
+    {"id": "ag-service", "name": "Customer Service Agent", "employee_id": "emp-thoko"},
+]
+
+# Workflow status: running, active, paused, draft, failed
+WORKFLOWS = [
+    {"id": "wf-invoice", "name": "Invoice intake & approval", "agent_id": "ag-finance",
+     "trigger": "webhook", "status": "running", "last_run": "Today 21:14", "runs": 182},
+    {"id": "wf-whatsapp", "name": "WhatsApp customer replies", "agent_id": "ag-service",
+     "trigger": "whatsapp", "status": "active", "last_run": "Today 21:02", "runs": 1240},
+    {"id": "wf-payroll", "name": "Monthly payroll export", "agent_id": "ag-hr",
+     "trigger": "schedule", "status": "running", "last_run": "Today 20:58", "runs": 11},
+    {"id": "wf-tax", "name": "Tax notice triage", "agent_id": "ag-tax",
+     "trigger": "http_api", "status": "failed", "last_run": "Today 20:31", "runs": 46},
+    {"id": "wf-bankfeed", "name": "Bank feed reconciliation", "agent_id": "ag-headfin",
+     "trigger": "schedule", "status": "active", "last_run": "Today 18:20", "runs": 310},
+    {"id": "wf-supplier", "name": "Supplier onboarding", "agent_id": "ag-procure",
+     "trigger": "webhook", "status": "paused", "last_run": "Today 15:12", "runs": 27},
+    {"id": "wf-leave", "name": "Leave request approval", "agent_id": "ag-hr",
+     "trigger": "manual", "status": "draft", "last_run": "Never", "runs": 0},
+]
+
+WORKFLOW_STATUS = {  # status -> (label, badge tone)
+    "running": ("Running", "accent"), "active": ("Active", "ok"), "paused": ("Paused", "neutral"),
+    "draft": ("Draft", "violet"), "failed": ("Failed", "err"),
+}
+
+WORKFLOW_TRIGGERS = [("webhook", "When data arrives (webhook)"), ("schedule", "On a schedule"),
+                     ("whatsapp", "When a WhatsApp message arrives"), ("manual", "When started by hand")]
+
+
+def employee(emp_id: str) -> dict:
+    return next((e for e in EMPLOYEES if e["id"] == emp_id), {})
+
+
+def agent(agent_id: str) -> dict:
+    return next((a for a in AGENTS if a["id"] == agent_id), {})
+
+
+def agent_employee(agent_id: str) -> dict:
+    return employee(agent(agent_id).get("employee_id", ""))
