@@ -36,8 +36,11 @@ class SidebarTests(unittest.TestCase):
         self.assertTrue(BRAND_DIR.is_dir())
 
     def test_matching_node_icons_use_assets(self):
+        # Brand icons stay available as optional icons for custom integrations.
         icon_keys = (set(CATALOG) | {plugin.key for plugin in ONLINE_PLUGINS}
-                     | {"gmail", "gdrive", "gdocs", "gsheets", "gcalendar", "outlook"})
+                     | {"gmail", "gdrive", "gdocs", "gsheets", "gcalendar", "outlook",
+                        "whatsapp", "slack", "telegram", "plugin_gmail", "plugin_gdrive",
+                        "plugin_gsheets", "plugin_gcalendar", "plugin_outlook"})
         self.assertTrue(set(NODE_ICON_FILES).issubset(icon_keys))
         self.assertEqual(
             set(NODE_ICON_FILES.values()),
@@ -56,18 +59,11 @@ class SidebarTests(unittest.TestCase):
                 expected.setDevicePixelRatio(2)
                 self.assertEqual(node_pixmap(key, 32).toImage(), expected.toImage())
 
-    def test_uninstalled_gmail_plugin_uses_existing_google_icon(self):
-        source = QPixmap(str(NODE_ICONS_DIR / "google.png"))
-        expected = source.scaled(
-            64, 64, Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        expected.setDevicePixelRatio(2)
-        self.assertEqual(node_pixmap("plugin_gmail", 32).toImage(), expected.toImage())
+    def test_no_integrations_are_preset(self):
+        self.assertEqual(ONLINE_PLUGINS, [])
+        self.assertTrue(all(item.core for item in CATALOG.values() if not item.dynamic))
         marketplace = self.window.pages["marketplace"]
-        gmail_card = next(card for card in marketplace.custom_cards
-                          if card.it.key == "plugin_gmail")
-        self.assertFalse(gmail_card.findChildren(QLabel)[0].pixmap().isNull())
+        self.assertEqual(marketplace.custom_cards, [])
 
     def test_sidebar_auto_collapses_when_window_is_narrow(self):
         self.window.resize(1100, 700)
@@ -100,11 +96,10 @@ class SidebarTests(unittest.TestCase):
         self.assertEqual(self.window.width(), 760)
         self.assertEqual(self.window.search.width(), 120)
         self.assertTrue(self.window._collapsed)
-        email = self.window.pages["email"]
-        self.window.go("email")
+        tests_page = self.window.pages["tests"]
+        self.window.go("tests")
         self.application.processEvents()
-        self.assertTrue(email.folders.isHidden())
-        self.assertLessEqual(email.message_list.width(), 400)
+        self.assertLessEqual(tests_page.columns.count(), 2)
 
         assistant = self.window.pages["assistant"]
         self.window.go("assistant")
@@ -160,6 +155,14 @@ class SidebarTests(unittest.TestCase):
         ]
         self.assertNotIn("Alex M.", sidebar_labels)
 
+    def test_email_tab_is_replaced_by_the_test_tab(self):
+        self.assertNotIn("email", self.window.nav_buttons)
+        self.assertNotIn("email", self.window.pages)
+        self.assertIn("tests", self.window.nav_buttons)
+        self.window.go("tests")
+        self.assertIs(self.window.stack.currentWidget(), self.window.pages["tests"])
+        self.assertEqual(self.window.crumb.text(), "Test connections")
+
     def test_page_navigation_uses_fade_transition(self):
         self.window.go("builder")
         self.assertIs(self.window.stack.currentWidget(), self.window.pages["builder"])
@@ -199,9 +202,9 @@ class SidebarTests(unittest.TestCase):
         self.assertEqual(self.window.brand_text.text(), "OfficeMind")
         self.assertTrue(self.window.settings_back_button.isVisible())
         self.assertFalse(self.window.settings_nav_button.isVisible())
-        settings.nav_buttons["plugins"].click()
+        settings.nav_buttons["backup"].click()
         self.application.processEvents()
-        self.assertEqual(settings.stack.currentIndex(), 6)
+        self.assertIs(settings.stack.currentWidget(), settings.backup_page)
 
         self.window.settings_back_button.click()
         self.application.processEvents()

@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from ..google_sign_in_dialog import sign_in_with_google
+from ...services.google_sign_in import parse_scopes
 from ..icons import available_node_icons, store_node_icon
 from ...services.integrations import (
     DEFAULT_TYPE, INTEGRATION_TYPES, IntegrationError, clean_config,
@@ -32,6 +34,7 @@ class TypeForm(QWidget):
         self.type_name = type_name
         self.spec = INTEGRATION_TYPES[type_name]
         self.inputs: dict[str, QWidget] = {}
+        self.buttons: dict[str, IconButton] = {}
         self._rows: dict[str, tuple[QLabel, QWidget]] = {}
         self._errors: dict[str, QLabel] = {}
         form = QFormLayout(self)
@@ -39,6 +42,12 @@ class TypeForm(QWidget):
         form.setVerticalSpacing(10)
         self._form = form
         for f in self.spec.fields:
+            if f.kind == "signin":
+                button = IconButton("globe", f.label or "Sign in with Google", "primary", 14)
+                button.clicked.connect(self._google_sign_in)
+                form.addRow(button)
+                self.buttons[f.key] = button
+                continue
             if f.kind == "select":
                 widget = QComboBox()
                 widget.addItems(list(f.options))
@@ -94,6 +103,22 @@ class TypeForm(QWidget):
                 widget.setText(value)
         self._update_visibility()
 
+    def _google_sign_in(self) -> None:
+        """Sign in once, then fill the token fields, so nobody copies a token."""
+        client_id = self._read("client_id") if "client_id" in self.inputs else ""
+        secret = self._read("client_secret") if "client_secret" in self.inputs else ""
+        scopes = parse_scopes(self._read("scopes")) if "scopes" in self.inputs else ()
+        tokens = sign_in_with_google(self.window(), client_id, secret, scopes=scopes or None)
+        if not tokens:
+            return
+        if "token" in self.inputs:
+            self.inputs["token"].setText(tokens.get("access_token", ""))
+        if "refresh_token" in self.inputs:
+            self.inputs["refresh_token"].setText(tokens.get("refresh_token", ""))
+        button = self.sender()
+        if isinstance(button, IconButton):
+            button.setText("Signed in with Google")
+
     # visibility and errors
     def _update_visibility(self) -> None:
         shown = {f.key for f in visible_fields(self.type_name, self.raw_values())}
@@ -111,9 +136,11 @@ class TypeForm(QWidget):
 
 class AddIntegrationDialog(QDialog):
     def __init__(self, parent=None, existing: dict | None = None, other_names=(),
-                 initial_type: str | None = None):
+                 initial_type: str | None = None, initial_name: str = "",
+                 initial_values: dict | None = None):
         super().__init__(parent)
         self.existing = existing
+        self.initial_values = dict(initial_values or {})
         self.other_names = list(other_names)
         self.result_data: dict | None = None
         self.delete_requested = False
@@ -216,7 +243,11 @@ class AddIntegrationDialog(QDialog):
             self.kind.setCurrentIndex(index if index >= 0 else 0)
             self.forms[self.current_type()].set_values(existing.get("config", {}))
         else:
+            if initial_name:
+                self.name.setText(initial_name)
             self.kind.setCurrentIndex(max(0, self.kind.findData(initial_type or DEFAULT_TYPE)))
+            if self.initial_values:
+                self.forms[self.current_type()].set_values(self.initial_values)
         if existing and existing.get("icon"):
             icon_index = self.builtin_icon.findData(existing["icon"])
             if icon_index >= 0:
@@ -305,10 +336,12 @@ class AddIntegrationDialog(QDialog):
         self.accept()
 
 
-def add_integration_flow(parent, hub, initial_type: str | None = None) -> dict | None:
+def add_integration_flow(parent, hub, initial_type: str | None = None,
+                         initial_name: str = "", initial_values: dict | None = None) -> dict | None:
     """Open the add dialog and save the result. Returns the new record or None."""
     names = [r["name"] for r in hub.custom_items()]
-    dialog = AddIntegrationDialog(parent, other_names=names, initial_type=initial_type)
+    dialog = AddIntegrationDialog(parent, other_names=names, initial_type=initial_type,
+                                  initial_name=initial_name, initial_values=initial_values)
     if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.result_data:
         return None
     data = dialog.result_data

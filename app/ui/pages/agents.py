@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QSettings, Signal, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout, QMessageBox, QVBoxLayout, QWidget,
 )
@@ -15,7 +15,7 @@ from ...agents.runtime import AgentRuntime
 from ...agents.store import OrgStore, ValidationError
 from ..responsive import PageMargins
 from ..widgets import Badge, Card, IconButton, PageHeader, Toggle, label, scrolled
-from .agents_dialogs import AgentSetupDialog, ChannelsDialog, EmployeeDialog, WorkflowDialog
+from .agents_dialogs import AgentSetupDialog, ChannelsDialog, EmployeeDialog
 
 STATUS_TONE = {"approved": "ok", "pending": "warn", "collecting": "info",
                "rejected": "err", "cancelled": "neutral", "stalled": "err"}
@@ -40,10 +40,17 @@ def _contact(emp: dict) -> str:
 
 
 class AgentsPage(QWidget):
-    def __init__(self, settings: QSettings | None = None, store: OrgStore | None = None):
+    edit_workflows_requested = Signal(str)   # agent id -> open its workflow in the Editor tab
+
+    def __init__(self, settings: QSettings | None = None, store: OrgStore | None = None,
+                 workspace=None):
         super().__init__()
         self.settings = settings  # kept for backwards compatibility; data now lives in the store
-        self.store = store or OrgStore(default_store_path())
+        if store is None:
+            # Inside a workspace the staff data sits in its agents/ folder, so a backup carries it.
+            store = OrgStore(workspace.folder("agents") / "agents.db" if workspace
+                             else default_store_path())
+        self.store = store
         self.engine = Engine(self.store)
         self.runtime: AgentRuntime | None = None
 
@@ -139,7 +146,13 @@ class AgentsPage(QWidget):
         super().hideEvent(event)
         self._timer.stop()
 
+    def sync_org(self) -> None:
+        """Share this page's staff and agents with the Workflows page."""
+        from ...data import sample
+        sample.sync_org(self.store)
+
     def _refresh_all(self):
+        self.sync_org()
         self._render_staff()
         self._render_agents()
         self._refresh_live()
@@ -159,7 +172,7 @@ class AgentsPage(QWidget):
         cfg = channels.ChannelConfig.load(self.store)
         parts = [f"Email in: {'on' if cfg.can_receive_email else 'not set'}",
                  f"Email out: {'on' if cfg.can_send_email else 'not set'}",
-                 f"WhatsApp: {'on' if cfg.can_use_whatsapp else 'not set'}"]
+                 f"Messaging: {'on' if cfg.can_message else 'not set'}"]
         if running:
             st = self.runtime.status
             parts.append(f"sent {st['sent']}, failed {st['failed']}")
@@ -200,7 +213,9 @@ class AgentsPage(QWidget):
             info.setSpacing(2)
             info.addWidget(label(f"{person['name']} - {person['position']}", "h3"))
             reports = f"Reports to {names[person['manager_id']]}" if person["manager_id"] in names else "Top of organisation"
-            info.addWidget(label(f"{_contact(person)}  |  {reports}", "caption", True))
+            routines = person.get("routines") or []
+            routine_text = f"  |  {len(routines)} routine(s)" if routines else "  |  no routines yet"
+            info.addWidget(label(f"{_contact(person)}  |  {reports}{routine_text}", "caption", True))
             row.addLayout(info, 1)
             if self.store.agent_for(person["id"]):
                 row.addWidget(Badge("Has agent", "accent"))
@@ -254,6 +269,10 @@ class AgentsPage(QWidget):
             details.addWidget(label(f"{agent['name']} for {emp.get('name', '?')}", "h2"))
             details.addWidget(label(f"Linked to {_contact(emp)}  |  messages go out by {emp.get('channel', '?')}",
                                     "caption", True))
+            routines = emp.get("routines") or []
+            if routines:
+                details.addWidget(label("Routines: " + ", ".join(r.get("name", "Routine") for r in routines),
+                                        "caption", True))
             top.addLayout(details, 1)
             top.addWidget(Badge(agent["role"], "accent"), 0, Qt.AlignmentFlag.AlignTop)
             enabled = Toggle(agent["enabled"])
@@ -290,8 +309,9 @@ class AgentsPage(QWidget):
         self.store.set_workflows(agent_id, agent["workflows"])
 
     def _edit_workflows(self, agent):
-        if WorkflowDialog(self.store, self.store.get_agent(agent["id"]), self).exec():
-            self._render_agents()
+        self.sync_org()
+        # Workflows are edited in the Workflows > Editor tab, not in a raw JSON dialog.
+        self.edit_workflows_requested.emit(agent["id"])
 
     def _delete_agent(self, agent_id: str):
         answer = QMessageBox.question(

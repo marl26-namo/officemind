@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import uuid
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -56,6 +57,7 @@ class EdgeItem(QGraphicsPathItem):
     def __init__(self, src: PortItem, dst: PortItem | None = None):
         super().__init__()
         self.src, self.dst = src, dst
+        self.edge_id = "e_" + uuid.uuid4().hex[:10]
         self.end_point = src.center()
         self.preview_point: QPointF | None = None
         self.active = False
@@ -104,9 +106,14 @@ class EdgeItem(QGraphicsPathItem):
 
 
 class NodeItem(QGraphicsObject):
-    def __init__(self, key: str, name: str | None = None, subtitle: str = "", trigger: bool | None = None):
+    def __init__(self, key: str, name: str | None = None, subtitle: str = "",
+                 trigger: bool | None = None, node_id: str | None = None,
+                 config: dict | None = None):
         super().__init__()
         it = CATALOG[key]
+        self.config: dict = dict(config) if config else {}
+        self._press_pos = None
+        self.node_id = node_id or "n_" + uuid.uuid4().hex[:10]
         self.key = key
         self.name = name or it.name
         self.subtitle = subtitle or it.name
@@ -130,11 +137,15 @@ class NodeItem(QGraphicsObject):
             port.setPos(NODE, NODE / 2 + (i - (n - 1) / 2) * 24)
 
     # --- geometry --------------------------------------------------------
+    def sync_size(self) -> None:
+        """Repaint after a config change. The box keeps its fixed size."""
+        self.update()
+
     def boundingRect(self) -> QRectF:
         return QRectF(-40, -16, NODE + 40 + 100, NODE + 16 + 60)
 
     def _body(self) -> QPainterPath:
-        w = h = NODE
+        w, h = NODE, NODE
         r = 14.0
         rl = 34.0 if self.trigger else 14.0
         p = QPainterPath()
@@ -245,27 +256,101 @@ class NodeItem(QGraphicsObject):
         self.hover = False
         self.update()
 
+    def mousePressEvent(self, e):
+        self._press_pos = e.scenePos() if e.button() == Qt.MouseButton.LeftButton else None
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        start, self._press_pos = self._press_pos, None
+        scene = self.scene()
+        # A click (not a drag) opens the node's settings.
+        if (start is not None and scene is not None and hasattr(scene, "node_clicked")
+                and (e.scenePos() - start).manhattanLength() < 4):
+            scene.node_clicked.emit(self)
+
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             for e in self.edges:
                 e.update_path()
+            scene = self.scene()
+            if scene is not None and hasattr(scene, "moved"):
+                scene.moved.emit()
         return super().itemChange(change, value)
 
 
 class WorkflowScene(QGraphicsScene):
     graph_changed = Signal()
+    moved = Signal()                     # a node was dragged (position only)
     node_picker_requested = Signal(object, int)
+    node_clicked = Signal(object)        # a node was clicked: show its settings
 
     def __init__(self):
         super().__init__()
         self.setSceneRect(-4000, -4000, 8000, 8000)
         self._drag: EdgeItem | None = None
         self._rewiring = False
+        # Steps from a saved workflow whose integration no longer exists. They are
+        # kept untouched so saving does not silently delete them from the file.
+        self._orphan_nodes: list[dict] = []
+        self._orphan_edges: list[dict] = []
+
+    # --- saving and loading ----------------------------------------------
+    @staticmethod
+    def _node_dict(n: "NodeItem") -> dict:
+        return {"id": n.node_id, "type": n.key, "name": n.name, "subtitle": n.subtitle,
+                "trigger": bool(n.trigger), "config": n.config, "x": round(n.pos().x(), 1), "y": round(n.pos().y(), 1)}
+
+    @staticmethod
+    def _edge_dict(edge: "EdgeItem") -> dict:
+        return {"id": edge.edge_id, "from": edge.src.node.node_id, "port": edge.src.index,
+                "to": edge.dst.node.node_id}
+
+    def to_graph(self) -> tuple[list[dict], list[dict]]:
+        """The graph as plain dicts for a ``.flow`` file: ``(nodes, edges)``."""
+        nodes = sorted(self.nodes(), key=lambda n: (n.pos().x(), n.pos().y(), n.node_id))
+        edge_dicts = sorted((self._edge_dict(e) for e in self.edges()),
+                            key=lambda e: (e["from"], e["port"], e["to"]))
+        return ([self._node_dict(n) for n in nodes] + [dict(n) for n in self._orphan_nodes],
+                edge_dicts + [dict(e) for e in self._orphan_edges])
+
+    def park_nodes(self, nodes: list["NodeItem"]) -> None:
+        """Remember ``nodes`` (and their links) for the file, then take them off the canvas."""
+        ids = {n.node_id for n in nodes}
+        for edge in self.edges():
+            if edge.src.node.node_id in ids or edge.dst.node.node_id in ids:
+                self._orphan_edges.append(self._edge_dict(edge))
+        self._orphan_nodes.extend(self._node_dict(n) for n in nodes)
+
+    def load_graph(self, nodes: list[dict], edges: list[dict]) -> int:
+        """Rebuild the canvas from ``to_graph`` data. Returns how many steps were kept aside."""
+        self._orphan_nodes, self._orphan_edges = [], []
+        by_id: dict[str, NodeItem] = {}
+        for data in nodes:
+            if data["type"] not in CATALOG:
+                self._orphan_nodes.append(dict(data))
+                continue
+            by_id[data["id"]] = self.add_node(
+                data["type"], QPointF(float(data.get("x", 0)), float(data.get("y", 0))),
+                data.get("name"), data.get("subtitle", ""),
+                bool(data["trigger"]) if "trigger" in data else None, node_id=data["id"],
+                config=data.get("config"))
+        kept = {n["id"] for n in self._orphan_nodes}
+        for data in edges:
+            source, target = by_id.get(data["from"]), by_id.get(data["to"])
+            if source is not None and target is not None:
+                edge = self.connect_nodes(source, target, int(data.get("port", 0)))
+                if edge is not None and data.get("id"):
+                    edge.edge_id = data["id"]
+            elif data["from"] in kept or data["to"] in kept:
+                self._orphan_edges.append(dict(data))
+        return len(self._orphan_nodes)
 
     # --- graph API -------------------------------------------------------
     def add_node(self, key: str, pos: QPointF, name: str | None = None, subtitle: str = "",
-                 trigger: bool | None = None) -> NodeItem:
-        node = NodeItem(key, name, subtitle, trigger)
+                 trigger: bool | None = None, node_id: str | None = None,
+                 config: dict | None = None) -> NodeItem:
+        node = NodeItem(key, name, subtitle, trigger, node_id, config)
         node.setPos(pos)
         self.addItem(node)
         self.graph_changed.emit()

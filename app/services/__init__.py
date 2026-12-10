@@ -1,1 +1,1 @@
-"""Application services for AI, plugins, credentials, and portable packages."""
+"""Application services: workspace folder, backups, workflows, AI, credentials, integrations."""

@@ -108,6 +108,7 @@ PATHS = {
     "scan": '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M4 12h16"/>',
     "star": '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/>',
     "reply": '<path d="M9 8L4 13l5 5"/><path d="M4 13h9a7 7 0 0 1 7 7"/>',
+    "trash": '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v5M14 11v5"/>',
     "archive": '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M10 13h4"/>',
     "tag": '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.2"/>',
     "pin": '<path d="M12 21v-6M8 4h8l-1 6 3 3H6l3-3z"/>',
@@ -182,7 +183,7 @@ def store_node_icon(data: bytes, name: str) -> str:
 
 
 @lru_cache(maxsize=512)
-def _node_pixmap(key: str, size: int, theme_name: str) -> QPixmap:
+def _node_pixmap(key: str, size: int) -> QPixmap:
     item = CATALOG.get(key)
     px = QPixmap(size * 2, size * 2)
     px.setDevicePixelRatio(2)
@@ -252,4 +253,4 @@ def clear_node_icon_cache() -> None:
 
 def node_pixmap(key: str, size: int = 40) -> QPixmap:
     """Icon for a catalog entry (core glyph, official SVG, or monogram tile)."""
-    return _node_pixmap(key, size, theme.name)
+    return _node_pixmap(key, size)

@@ -38,7 +38,7 @@ class WorkflowConnectorTests(unittest.TestCase):
     def test_connection_can_be_rewired_to_another_input(self):
         source = self.scene.add_node("manual", QPointF(0, 0))
         old_target = self.scene.add_node("ai_agent", QPointF(190, 0))
-        new_target = self.scene.add_node("teams", QPointF(380, 0))
+        new_target = self.scene.add_node("code", QPointF(380, 0))
         edge = self.scene.connect_nodes(source, old_target)
 
         self.assertTrue(self.scene.rewire_edge(edge, new_target.in_port))

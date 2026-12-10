@@ -1,18 +1,31 @@
-"""Onboarding window: sign in / create account, then the setup wizard."""
+"""Start window: sign in, then choose a project.
+
+Sign-in is a preview until the company authentication API is connected. The
+signed-in person is remembered on this computer, so the next launch goes
+straight to the project list. There is no setup wizard on this path.
+"""
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings, Signal
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
 
+from app.services.workspace import BACKUP_EXTENSION, FLOW_EXTENSION, Workspace
 from app.ui.auth import LoginPage, RegistrationPage
+from app.ui.pages.project_start import ProjectStartPage
 from app.ui.theme import stylesheet, theme
 from app.ui.widgets import FadeStackedWidget
+from app.ui.workspace_dialogs import (
+    OpenWorkspaceDialog, RestoreBackupDialog, workspace_root,
+)
 
-from .wizard import SetupWizard
+SESSION_EMAIL = "session_email"
+SESSION_NAME = "session_name"
 
 
 class OnboardingWindow(QMainWindow):
-    """Local mock flow; no authentication or workspace data is persisted."""
+    """Sign in, then open, create or restore a project."""
 
     completed = Signal(dict)
 
@@ -23,9 +36,9 @@ class OnboardingWindow(QMainWindow):
         self.resize(1200, 800)
         self.user_name = ""
         self.user_email = ""
-        self.setup: SetupWizard | None = None
-        self._previous_auth_screen = "login"
         self._settings = QSettings("OfficeMind", "OfficeMindAI")
+        # A .omb or .flow file the app was started with; handled after sign-in.
+        self.pending_file = ""
 
         root = QWidget()
         root.setObjectName("Root")
@@ -38,7 +51,11 @@ class OnboardingWindow(QMainWindow):
 
         self.login = LoginPage()
         self.registration = RegistrationPage()
-        self.pages = {"login": self.login, "registration": self.registration}
+        self.projects = ProjectStartPage(workspace_root())
+        self.projects.opened.connect(self._project_opened)
+        self.projects.signed_out.connect(self._sign_out)
+        self.pages = {"login": self.login, "registration": self.registration,
+                      "projects": self.projects}
         for page in self.pages.values():
             self.stack.addWidget(page)
 
@@ -47,18 +64,20 @@ class OnboardingWindow(QMainWindow):
         self.registration.login_requested.connect(lambda: self._show_page("login"))
         self.registration.registered.connect(self._on_registration)
 
-        saved = self._settings.value("theme", "dark")
         theme.changed.connect(self._on_theme)
-        theme.set_theme(saved if saved in ("dark", "light") else "dark")
         self._apply_theme()
-        self._show_page("login")
+
+        email = str(self._settings.value(SESSION_EMAIL, "") or "")
+        if email:
+            name = str(self._settings.value(SESSION_NAME, "") or "")
+            self._enter_projects({"email": email, "full_name": name})
+        else:
+            self._show_page("login")
 
     # -- navigation -------------------------------------------------------------
     @property
     def current_page(self) -> str:
         current = self.stack.currentWidget()
-        if current is self.setup and self.setup is not None:
-            return "setup"
         for name, page in self.pages.items():
             if current is page:
                 return name
@@ -66,28 +85,62 @@ class OnboardingWindow(QMainWindow):
 
     def _show_page(self, name: str) -> None:
         if name in self.pages:
-            self._previous_auth_screen = name
             self.stack.setCurrentWidget(self.pages[name])
 
-    def _open_setup(self, name: str, email: str) -> None:
-        self.user_name, self.user_email = name, email
-        if self.setup is not None:
-            self.stack.removeWidget(self.setup)
-            self.setup.deleteLater()
-        self.setup = SetupWizard(name, email)
-        self.setup.completed.connect(self.completed.emit)
-        self.setup.exit_requested.connect(lambda: self._show_page(self._previous_auth_screen))
-        self.stack.addWidget(self.setup)
-        self.stack.setCurrentWidget(self.setup)
+    def _enter_projects(self, user: dict) -> None:
+        self.user_email = str(user.get("email") or "")
+        self.user_name = str(user.get("full_name") or "")
+        self.projects.set_user(user)
+        self.projects.refresh()
+        self._show_page("projects")
+        if self.pending_file:
+            QTimer.singleShot(0, self._open_pending_file)
+
+    def _open_pending_file(self) -> None:
+        path, self.pending_file = Path(self.pending_file), ""
+        if path.suffix.lower() == BACKUP_EXTENSION:
+            self.restore_backup(str(path))
+        elif path.suffix.lower() == FLOW_EXTENSION:
+            self.open_existing_workspace(str(path.parent.parent))   # <workspace>/workflows/x.flow
+
+    # -- sign-in ----------------------------------------------------------------
+    def _remember(self, name: str, email: str) -> None:
+        self._settings.setValue(SESSION_EMAIL, email)
+        self._settings.setValue(SESSION_NAME, name)
 
     def _on_login(self, email: str) -> None:
         name = email.split("@", 1)[0].replace(".", " ").replace("_", " ").title()
-        self._previous_auth_screen = "login"
-        self._open_setup(name, email)
+        self._remember(name, email)
+        self._enter_projects({"email": email, "full_name": name})
 
     def _on_registration(self, name: str, email: str) -> None:
-        self._previous_auth_screen = "registration"
-        self._open_setup(name, email)
+        self._remember(name, email)
+        self._enter_projects({"email": email, "full_name": name})
+
+    def _sign_out(self) -> None:
+        self._settings.remove(SESSION_EMAIL)
+        self._settings.remove(SESSION_NAME)
+        self.user_email = self.user_name = ""
+        self.projects.set_user(None)
+        self._show_page("login")
+
+    # -- workspace --------------------------------------------------------------
+    def open_existing_workspace(self, folder: str = "") -> None:
+        dialog = OpenWorkspaceDialog(folder=folder, parent=self)
+        if dialog.exec() and dialog.workspace is not None:
+            self._finish(dialog.workspace, {})
+
+    def restore_backup(self, backup: str = "") -> None:
+        dialog = RestoreBackupDialog(backup=backup, parent=self)
+        if dialog.exec() and dialog.workspace is not None:
+            self._finish(dialog.workspace, {})
+
+    def _project_opened(self, workspace: Workspace) -> None:
+        self._finish(workspace, {})
+
+    def _finish(self, workspace: Workspace, result: dict) -> None:
+        self._settings.setValue("last_workspace", str(workspace.path))
+        self.completed.emit({**result, "name": workspace.name, "workspace": workspace})
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -97,7 +150,6 @@ class OnboardingWindow(QMainWindow):
     def _on_theme(self, name: str) -> None:
         if not self.isVisible():     # the dashboard owns the stylesheet once it is open
             return
-        self._settings.setValue("theme", name)
         self._apply_theme()
 
     def _apply_theme(self) -> None:

@@ -38,6 +38,66 @@ class DeliveryError(RuntimeError):
     pass
 
 
+# ----------------------------------------------------- custom messaging channels
+_MESSAGING: dict[str, dict] = {}
+
+
+def register_messaging(records) -> None:
+    """Keep the custom 'Messaging channel' integrations (WhatsApp, SMS, Telegram ... any API)."""
+    _MESSAGING.clear()
+    for record in records or []:
+        if isinstance(record, dict) and record.get("type") == "Messaging channel":
+            _MESSAGING[record["id"]] = record
+
+
+def messaging_choices() -> list[tuple[str, str]]:
+    return [(r["name"], rid) for rid, r in _MESSAGING.items()]
+
+
+def send_via_integration(integration_id: str, address: str, body: str,
+                         opener=urllib.request.urlopen) -> None:
+    """Send one message through a custom messaging integration.
+
+    The integration's body template may use {{to}} and {{message}}; with no template a
+    plain JSON object {"to": ..., "message": ...} is sent.
+    """
+    record = _MESSAGING.get(integration_id)
+    if record is None:
+        raise DeliveryError("The messaging integration no longer exists.")
+    cfg = record.get("config", {})
+    url = (cfg.get("url") or "").strip()
+    if not url:
+        raise DeliveryError(f"{record['name']} has no send address.")
+    template = (cfg.get("body") or "").strip() or '{"to": "{{to}}", "message": "{{message}}"}'
+    payload = template.replace("{{to}}", json.dumps(address)[1:-1]) \
+                      .replace("{{message}}", json.dumps(body)[1:-1])
+    headers = {"Content-Type": "application/json"}
+    try:
+        extra = json.loads(cfg.get("headers") or "{}")
+        headers.update({str(k): str(v) for k, v in extra.items()})
+    except (ValueError, AttributeError):
+        pass
+    auth = cfg.get("auth", "None")
+    if auth == "Bearer token":
+        headers["Authorization"] = f"Bearer {cfg.get('token', '')}"
+    elif auth == "API key":
+        headers[cfg.get("header_name") or "X-API-Key"] = cfg.get("api_key", "")
+    elif auth == "Basic":
+        import base64
+        raw = f"{cfg.get('username', '')}:{cfg.get('password', '')}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+    request = urllib.request.Request(url, data=payload.encode("utf-8"), headers=headers,
+                                     method=cfg.get("method") or "POST")
+    try:
+        with opener(request, timeout=30) as response:
+            response.read(1024)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(300).decode("utf-8", errors="replace")
+        raise DeliveryError(f"{record['name']} HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise DeliveryError(f"{record['name']}: {exc}") from exc
+
+
 @dataclass
 class ChannelConfig:
     """Non-secret settings live in the store; secrets come from env / Credential Manager."""
@@ -52,12 +112,13 @@ class ChannelConfig:
     imap_folder: str = "INBOX"
     require_mail_auth: bool = True        # reject mail without SPF/DKIM pass
     whatsapp_phone_id: str = ""
+    messaging_integration_id: str = ""    # custom "Messaging channel" integration used for sending
     webhook_host: str = "127.0.0.1"
     webhook_port: int = 8765
     secrets: dict[str, str] = field(default_factory=dict)
 
     KEYS = ("smtp_host", "smtp_port", "smtp_security", "smtp_user", "mail_from", "imap_host",
-            "imap_port", "imap_user", "imap_folder", "require_mail_auth", "whatsapp_phone_id",
+            "imap_port", "imap_user", "imap_folder", "require_mail_auth", "whatsapp_phone_id", "messaging_integration_id",
             "webhook_host", "webhook_port")
 
     @classmethod
@@ -90,6 +151,14 @@ class ChannelConfig:
     @property
     def can_use_whatsapp(self) -> bool:
         return bool(self.whatsapp_phone_id and self.secrets.get("whatsapp_token"))
+
+    @property
+    def can_use_custom_messaging(self) -> bool:
+        return bool(self.messaging_integration_id and self.messaging_integration_id in _MESSAGING)
+
+    @property
+    def can_message(self) -> bool:
+        return self.can_use_custom_messaging or self.can_use_whatsapp
 
 
 def _default_secret_getter(name: str) -> str | None:

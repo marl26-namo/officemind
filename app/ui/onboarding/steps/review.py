@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout
 
+from pathlib import Path
+
 from app.data.integrations import CATALOG
+from app.services.workspace import Workspace, WorkspaceError
 from app.ui.widgets import divider, label
 
 from .base import WizardStep, make_section
@@ -14,7 +17,7 @@ class ReviewStep(WizardStep):
     nav_title = "Review and launch"
     nav_hint = "Check everything"
     title = "Everything look right?"
-    subtitle = "Review your choices, then launch your workspace."
+    subtitle = "Review your choices, then create and launch your workspace."
     finish_label = "Launch workspace"
 
     def __init__(self):
@@ -26,7 +29,8 @@ class ReviewStep(WizardStep):
         self.rows.setContentsMargins(18, 8, 18, 8)
         self.rows.setSpacing(0)
         column.addWidget(self.summary)
-        column.addWidget(label("Preview mode only. Nothing is created or sent yet.", "caption"))
+        self.note = label("", "caption", True)
+        column.addWidget(self.note)
         column.addStretch(1)
         self.add_section("Review", page)
 
@@ -42,9 +46,17 @@ class ReviewStep(WizardStep):
         region = ", ".join(v for v in (data.get("country"), data.get("timezone"),
                                        data.get("currency")) if v)
         industry = data.get("industry", "")
+        try:
+            folder = str(Workspace.folder_for(Path(data.get("root", "")), data.get("name", "")))
+        except WorkspaceError:
+            folder = ""
+        self.note.setText("Launching creates this folder, encrypted with your workspace password. "
+                          "Back it up from Settings, Workspace & Backup.")
         entries = [
             ("Workspace", "Organisation" if organization else "Personal"),
             ("Name", data.get("name", "")),
+            ("Folder", folder),
+            ("Security", "Encrypted with your workspace password"),
             ("Industry", "" if industry.startswith("Select") else industry),
             ("Team", f"{data.get('team_size', '')}, {len(data.get('invites', []))} invited"
              if organization else ""),

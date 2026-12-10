@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
-from app.ui.components import AuthFrame, ThemeToggle
+from app.ui.components import AuthFrame
 from app.ui.theme import theme
 from app.ui.widgets import IconButton, IconLabel, LogoMark, label, repolish
 
@@ -40,8 +40,6 @@ class AuthPage(QWidget):
         top.addWidget(LogoMark(34))
         top.addWidget(label("OfficeMind", "brand"))
         top.addStretch()
-        self.theme_toggle = ThemeToggle()
-        top.addWidget(self.theme_toggle)
         panel.addLayout(top)
         panel.addStretch(1)
 

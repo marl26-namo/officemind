@@ -1,11 +1,12 @@
-"""Custom integrations and online plugins.
+"""Custom integrations and online apps.
 
 Everything here is plain Python (no Qt) so it can be tested and reused headless:
 
 * ``INTEGRATION_TYPES`` describes, per type of integration, exactly which fields
   are needed to configure it (the form in the UI is generated from this).
 * ``validate_integration`` checks a name and its configuration.
-* ``IntegrationStore`` / ``InstalledPlugins`` persist the person's choices.
+* ``IntegrationStore`` / ``InstalledPlugins`` persist the person's choices, as a plain
+  JSON file or, inside a workspace, as an encrypted file (``WorkspaceJson``).
 * ``sync_catalog`` publishes installed plugins and custom integrations into the
   shared ``CATALOG`` so the workflow canvas can use them as nodes.
 """
@@ -21,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from ..data.integrations import CATALOG, ONLINE_PLUGINS, Integration
+from .workspace import WorkspaceError
 
 
 class IntegrationError(Exception):
@@ -55,11 +57,34 @@ class IntegrationType:
 
 
 _ENV = Field("environment", "Environment", "select", options=("Sandbox", "Live"))
+# Every type ends with this, so any service-specific setting can still be stored.
+_EXTRA = Field("extra", "Extra settings (JSON, optional)", "multiline",
+               '{\n  "tenant_id": "abc",\n  "region": "eu"\n}', json=True)
+
+_AUTH_OPTIONS = ("None", "Bearer token", "Basic", "API key")
+
+
+def _auth_fields(options=_AUTH_OPTIONS) -> tuple:
+    out = [Field("auth", "Authentication", "select", options=options)]
+    if "Bearer token" in options:
+        out.append(Field("token", "Bearer token", "password", "Paste token",
+                         required=True, when=("auth", "Bearer token")))
+    if "Basic" in options:
+        out += [Field("username", "Username", required=True, when=("auth", "Basic")),
+                Field("password", "Password", "password", required=True, when=("auth", "Basic"))]
+    if "API key" in options:
+        out += [Field("header_name", "Header name", placeholder="X-API-Key",
+                      required=True, when=("auth", "API key")),
+                Field("api_key", "API key", "password", "Paste key",
+                      required=True, when=("auth", "API key"))]
+    return tuple(out)
+
 
 INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
     IntegrationType(
         "MCP server", "Online apps",
-        "Connect to a remote Model Context Protocol server. Its tools become workflow steps.",
+        "Connect to a remote Model Context Protocol server. Its tools become workflow "
+        "steps. For Google Sheets, start from the preset and sign in with Google.",
         (
             Field("connection", "Connection", "select", options=("Server URL", "Tunnel")),
             Field("url", "Server URL", placeholder="https://example.com/mcp",
@@ -68,14 +93,23 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
                   required=True, when=("connection", "Tunnel")),
             Field("auth", "Authentication", "select",
                   options=("OAuth", "Bearer token", "API key", "None")),
-            Field("scopes", "Default scopes (optional)", placeholder="read, write",
+            Field("scopes", "Default scopes (optional)",
+                  placeholder="https://www.googleapis.com/auth/spreadsheets",
                   when=("auth", "OAuth")),
-            Field("token", "Bearer token", "password", "Paste token",
-                  required=True, when=("auth", "Bearer token")),
+            Field("client_id", "Google client ID (for Google servers)",
+                  placeholder="…apps.googleusercontent.com", when=("auth", "OAuth")),
+            Field("client_secret", "Google client secret", "password",
+                  when=("auth", "OAuth")),
+            Field("sign_in", "Sign in with Google", "signin", when=("auth", "OAuth")),
+            Field("token", "Access token", "password", "Paste token, or sign in above",
+                  when=(("auth", "OAuth"), ("auth", "Bearer token"))),
+            Field("refresh_token", "Refresh token (filled by the button)", "password",
+                  when=("auth", "OAuth")),
             Field("header_name", "Header name", placeholder="X-API-Key",
                   required=True, when=("auth", "API key")),
             Field("api_key", "API key", "password", "Paste key",
                   required=True, when=("auth", "API key")),
+            _EXTRA,
         ),
         ("Call tool", "List tools"),
     ),
@@ -101,8 +135,27 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
                   required=True, when=("auth", "API key")),
             Field("api_key", "API key", "password", "Paste key",
                   required=True, when=("auth", "API key")),
+            _EXTRA,
         ),
         ("Send request",),
+    ),
+    IntegrationType(
+        "Sage Intacct", "Accounting",
+        "Use the Sage Intacct XML API from one gateway: sign in, read, query, and run "
+        "create, update, delete, lookup or any object-specific function.",
+        (
+            _ENV,
+            Field("url", "Web services endpoint",
+                  placeholder="https://api.intacct.com/ia/xml/xmlgw.phtml",
+                  required=True, url=True),
+            Field("company_id", "Company ID", required=True),
+            Field("user_id", "User ID", required=True),
+            Field("password", "Password", "password", required=True),
+            Field("sender_id", "Sender ID", placeholder="Your sender ID", required=True),
+            Field("sender_password", "Sender password", "password", required=True),
+            _EXTRA,
+        ),
+        ("Test sign-in", "Read records", "Run a query", "Send function"),
     ),
     IntegrationType(
         "Webhook", "APIs",
@@ -116,6 +169,7 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
                   required=True, url=True, when=("direction", "Outgoing (action)")),
             Field("secret", "Signing secret (optional)", "password",
                   "Used to verify requests"),
+            _EXTRA,
         ),
         ("Send event",),
     ),
@@ -130,6 +184,7 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
             Field("token_url", "Token URL", placeholder="https://example.com/oauth/token",
                   required=True, url=True),
             Field("scopes", "Scopes (optional)", placeholder="read write"),
+            _EXTRA,
         ),
         ("Call API",),
     ),
@@ -142,6 +197,7 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
             Field("connection", "Connection string or file",
                   "password", "postgresql://user:password@host:5432/database", required=True),
             Field("access", "Access", "select", options=("Read only", "Read and write")),
+            _EXTRA,
         ),
         ("Run query",),
     ),
@@ -157,6 +213,7 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
             Field("api_secret", "API secret (optional)", "password"),
             Field("callback_url", "Callback URL (optional)", placeholder="https://example.com/callback",
                   url=True),
+            _EXTRA,
         ),
         ("Collect payment", "Send money", "Check status"),
     ),
@@ -170,12 +227,90 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
             Field("client_id", "Client ID", required=True),
             Field("client_secret", "Client secret", "password", required=True),
             Field("account_number", "Account number (optional)"),
+            _EXTRA,
         ),
         ("Get balance", "List transactions", "Start transfer"),
     ),
+    IntegrationType(
+        "AI provider", "AI",
+        "Any AI model service: Claude, ChatGPT / OpenAI, Groq, Gemini, Ollama, OpenRouter, "
+        "Mistral, DeepSeek or your own server. Agents and the assistant use it for replies.",
+        (
+            Field("api_format", "API style", "select",
+                  options=("OpenAI-compatible", "Anthropic Messages", "Google Gemini", "Ollama")),
+            Field("url", "Base URL", placeholder="https://api.openai.com/v1",
+                  required=True, url=True),
+            Field("model", "Model name", placeholder="e.g. gpt-4o, claude-sonnet-4-5, llama-3.3-70b",
+                  required=True),
+            Field("api_key", "API key", "password", "Paste key (leave empty for local models)"),
+            Field("api_version", "API version (optional)", placeholder="2023-06-01",
+                  when=("api_format", "Anthropic Messages")),
+            Field("system_prompt", "System prompt (optional)", "multiline"),
+            Field("max_tokens", "Max reply tokens (optional)", placeholder="1024"),
+            Field("headers", "Extra headers (JSON, optional)", "multiline",
+                  '{\n  "X-Org": "my-org"\n}', json=True),
+            _EXTRA,
+        ),
+        ("Generate text",),
+    ),
+    IntegrationType(
+        "Messaging channel", "Messaging",
+        "WhatsApp, SMS, Telegram, Slack, email gateways or any chat service with an API.",
+        (
+            Field("service", "Service name", placeholder="WhatsApp, Telegram, SMS gateway…",
+                  required=True),
+            Field("direction", "Direction", "select",
+                  options=("Outgoing (action)", "Incoming (trigger)", "Both")),
+            Field("url", "Send URL", placeholder="https://graph.facebook.com/v20.0/<id>/messages",
+                  url=True),
+            Field("method", "Send method", "select", options=("POST", "PUT", "PATCH", "GET")),
+            Field("sender_id", "Sender / phone number ID (optional)"),
+            Field("body", "Message body template (JSON, optional)", "multiline",
+                  '{\n  "to": "{{to}}",\n  "text": "{{message}}"\n}', json=True),
+            Field("path", "Receiving path", placeholder="/hooks/messages",
+                  when=("direction", "Incoming (trigger)")),
+            Field("verify_token", "Verify token (optional)", "password"),
+            Field("secret", "Signing / app secret (optional)", "password"),
+            Field("headers", "Headers (JSON, optional)", "multiline",
+                  '{\n  "Content-Type": "application/json"\n}', json=True),
+        ) + _auth_fields() + (_EXTRA,),
+        ("Send message", "Receive message"),
+    ),
+    IntegrationType(
+        "Google Sheets", "Online apps",
+        "Read and write rows of a Google Sheet. Sign in with Google once, then test a "
+        "range or add a row. No token to copy.",
+        (
+            Field("url", "Spreadsheet link or ID", required=True,
+                  placeholder="https://docs.google.com/spreadsheets/d/abc123…"),
+            Field("client_id", "Google client ID", required=True,
+                  placeholder="…apps.googleusercontent.com"),
+            Field("client_secret", "Google client secret", "password"),
+            Field("sign_in", "Sign in with Google", "signin"),
+            Field("token", "Access token (filled by the button)", "password"),
+            Field("refresh_token", "Refresh token (filled by the button)", "password"),
+            _EXTRA,
+        ),
+        ("Read a range", "Add a row", "List the tabs"),
+    ),
+    IntegrationType(
+        "Custom", "Custom",
+        "Anything else: describe it with a URL, sign-in details and your own fields.",
+        (
+            Field("service", "What is it? (optional)", placeholder="CRM, ERP, payroll, IoT…"),
+            Field("url", "Address / base URL", placeholder="https://example.com/api", url=True),
+            Field("method", "Default method", "select",
+                  options=("GET", "POST", "PUT", "PATCH", "DELETE")),
+        ) + _auth_fields() + (
+            Field("headers", "Headers (JSON, optional)", "multiline", json=True),
+            Field("body", "Default body (JSON, optional)", "multiline", json=True),
+            _EXTRA,
+        ),
+        ("Send request", "Run action"),
+    ),
 )}
 
-DEFAULT_TYPE = "MCP server"
+DEFAULT_TYPE = "Custom"
 
 
 def field_default(field: Field) -> str:
@@ -192,7 +327,14 @@ def visible_fields(type_name: str, values: dict) -> list[Field]:
             return str(values[key])
         return field_default(by_key[key]) if key in by_key else ""
 
-    return [f for f in spec.fields if f.when is None or current(f.when[0]) == f.when[1]]
+    def applies(field: Field) -> bool:
+        if field.when is None:
+            return True
+        # One pair, or a tuple of pairs: the field shows when any pair matches.
+        pairs = (field.when,) if isinstance(field.when[0], str) else tuple(field.when)
+        return any(current(key) == value for key, value in pairs)
+
+    return [f for f in spec.fields if applies(f)]
 
 
 def clean_config(type_name: str, values: dict) -> dict:
@@ -206,6 +348,19 @@ def clean_config(type_name: str, values: dict) -> dict:
         if text or f.required:
             out[f.key] = text
     return out
+
+
+def _valid_sheet_link(value: str) -> bool:
+    """A full Google Sheets link, or just the spreadsheet ID."""
+    text = (value or "").strip()
+    if not text:
+        return False
+    if "://" not in text:
+        return all(c.isalnum() or c in "-_" for c in text)
+    if not _valid_http_url(text):
+        return False
+    return urlparse(text).hostname in {"docs.google.com", "sheets.google.com",
+                                       "sheets.googleapis.com"}
 
 
 def _valid_http_url(value: str) -> bool:
@@ -233,6 +388,16 @@ def validate_integration(type_name: str, name: str, values: dict,
         errors["name"] = "Use 60 characters or fewer."
     elif name.casefold() in {n.strip().casefold() for n in other_names}:
         errors["name"] = "An integration with this name already exists."
+    if type_name == "Google Sheets":
+        link = str(values.get("url") or "").strip()
+        if link and not _valid_sheet_link(link):
+            errors["url"] = "Paste the sheet link, or only the spreadsheet ID."
+    if type_name == "Messaging channel":
+        direction = str(values.get("direction") or "Outgoing (action)")
+        if direction != "Incoming (trigger)" and not str(values.get("url") or "").strip():
+            errors["url"] = "Enter the address messages are sent to."
+        if direction == "Incoming (trigger)" and not str(values.get("path") or "").strip():
+            errors["path"] = "This field is required."
     for f in visible_fields(type_name, values):
         text = str(values.get(f.key) or "").strip()
         if f.required and not text:
@@ -251,12 +416,21 @@ def validate_integration(type_name: str, name: str, values: dict,
 
 
 def is_trigger(type_name: str, config: dict) -> bool:
-    return type_name == "Webhook" and config.get("direction", "").startswith("Incoming")
+    direction = config.get("direction", "")
+    if type_name == "Webhook":
+        return direction.startswith("Incoming")
+    return type_name == "Messaging channel" and direction.startswith("Incoming")
 
 
 def actions_for(type_name: str, config: dict) -> tuple:
     if type_name == "Webhook":
         return ("Receive event",) if is_trigger(type_name, config) else ("Send event",)
+    if type_name == "Messaging channel":
+        direction = config.get("direction", "")
+        if direction.startswith("Incoming"):
+            return ("Receive message",)
+        if direction.startswith("Outgoing"):
+            return ("Send message",)
     return INTEGRATION_TYPES[type_name].actions
 
 
@@ -272,6 +446,10 @@ def server_label(type_name: str, config: dict) -> str:
         return f"receives at {config['path']}"
     if type_name == "Database":
         return config.get("engine", "Database")
+    if config.get("service"):
+        return config["service"]
+    if type_name == "AI provider" and config.get("model"):
+        return config["model"]
     return type_name
 
 
@@ -303,6 +481,49 @@ def _read_json(path: Path, default):
         except OSError:
             pass
         return default
+
+
+class JsonFile:
+    """A plain JSON file on disk (used by tests and outside a workspace)."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def read(self, default):
+        return _read_json(self.path, default)
+
+    def write(self, data) -> None:
+        _write_json(self.path, data)
+
+
+class WorkspaceJson:
+    """A JSON document stored encrypted inside the organisation workspace.
+
+    Connection details, including database passwords, therefore live in the workspace
+    folder, are covered by its password, and travel with its backup.
+    """
+
+    def __init__(self, workspace, relative: str):
+        self.workspace, self.relative = workspace, relative
+        self.path = workspace.path / relative
+
+    def read(self, default):
+        try:
+            return self.workspace.read_json(self.relative, default)
+        except WorkspaceError:
+            # Keep an unreadable file instead of overwriting it with an empty list.
+            try:
+                self.path.replace(self.path.with_suffix(self.path.suffix + ".bak"))
+            except OSError:
+                pass
+            return default
+
+    def write(self, data) -> None:
+        self.workspace.write_json(self.relative, data)
+
+
+def _as_file(source):
+    return source if hasattr(source, "read") and hasattr(source, "write") else JsonFile(source)
 
 
 def migrate_record(record: dict) -> dict | None:
@@ -346,9 +567,10 @@ def migrate_record(record: dict) -> dict | None:
 class IntegrationStore:
     """Custom integrations saved as JSON."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        raw = _read_json(self.path, [])
+    def __init__(self, path):
+        self.file = _as_file(path)
+        self.path = getattr(self.file, "path", None)
+        raw = self.file.read([])
         records = [migrate_record(r) for r in raw] if isinstance(raw, list) else []
         self._items: list[dict] = [r for r in records if r]
         if isinstance(raw, list) and raw and self._items != raw:
@@ -365,7 +587,7 @@ class IntegrationStore:
         return [i["name"] for i in self._items if i["id"] != skip_id]
 
     def _save(self) -> None:
-        _write_json(self.path, self._items)
+        self.file.write(self._items)
 
     def add(self, name: str, type_name: str, description: str, values: dict,
             icon: str = "") -> dict:
@@ -402,9 +624,10 @@ class IntegrationStore:
 class InstalledPlugins:
     """Which online plugins are switched on."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        raw = _read_json(self.path, [])
+    def __init__(self, path):
+        self.file = _as_file(path)
+        self.path = getattr(self.file, "path", None)
+        raw = self.file.read([])
         known = {p.key for p in ONLINE_PLUGINS}
         self._keys: set[str] = {k for k in raw if isinstance(k, str) and k in known} \
             if isinstance(raw, list) else set()
@@ -419,7 +642,7 @@ class InstalledPlugins:
         if key not in {p.key for p in ONLINE_PLUGINS}:
             raise KeyError(key)
         (self._keys.add if installed else self._keys.discard)(key)
-        _write_json(self.path, sorted(self._keys))
+        self.file.write(sorted(self._keys))
 
 
 # ------------------------------------------------------------ catalog / nodes
@@ -444,7 +667,8 @@ def custom_as_integration(record: dict) -> Integration:
         record["id"], record["name"], "Custom",
         record.get("description") or f"{type_name} integration",
         tile_color(record["id"]), monogram(record["name"]),
-        glyph="plug" if type_name == "MCP server" else "bolt",
+        glyph={"MCP server": "plug", "AI provider": "bot", "Messaging channel": "send",
+               "Google Sheets": "table"}.get(type_name, "bolt"),
         trigger=is_trigger(type_name, config),
         kind=type_name, url=server_label(type_name, config),
         actions=actions_for(type_name, config), dynamic=True,
@@ -468,3 +692,7 @@ def sync_catalog(custom_records, installed_keys) -> None:
             CATALOG[plugin.key] = plugin_as_integration(plugin)
     for record in custom_records:
         CATALOG[record["id"]] = custom_as_integration(record)
+    from . import ai
+    from ..agents import channels
+    ai.register_providers(custom_records)
+    channels.register_messaging(custom_records)

@@ -15,19 +15,13 @@ class LogsTests(unittest.TestCase):
     def setUpClass(cls):
         cls.application = QApplication.instance() or QApplication([])
 
-    def test_execution_statuses_are_plain_tone_labeled_text(self):
+    def test_fresh_project_logs_are_empty(self):
         page = LogsPage()
         self.addCleanup(page.close)
         page.show()
         self.application.processEvents()
-
-        statuses = page.table.findChildren(QLabel)
-        text = {widget.text(): widget for widget in statuses}
-        self.assertIn("Success", text)
-        self.assertEqual(text["Success"].property("executionStatus"), "ok")
-        self.assertIsNone(text["Success"].property("badge"))
-        self.assertEqual(text["Failed"].property("executionStatus"), "err")
-        self.assertIsNone(text["Failed"].property("badge"))
+        self.assertEqual(page.table.rowCount(), 0)
+        self.assertEqual(page.d_title.text(), "No executions yet")
 
     def test_sample_integration_keys_exist_in_catalog(self):
         keys = (

@@ -1,48 +1,31 @@
-"""Step 3: choose the apps to connect first."""
+"""Step 3: integrations are custom, so there is nothing to pre-select."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QGridLayout
-
-from app.data.integrations import CATALOG
-from app.ui.components import AppTile
 from app.ui.widgets import label
 
 from .base import WizardStep, make_section
 
-SUGGESTED_APPS = ["tnm_mpamba", "airtel_money", "national_bank_mw", "fdh_bank",
-                  "postgresql", "mysql", "supabase", "http_api", "whatsapp", "sms", "slack", "openai"]
-COLUMNS = 3
-
 
 class AppsStep(WizardStep):
     key = "apps"
-    nav_title = "Connect your apps"
-    nav_hint = "Payments, databases and APIs"
-    title = "Connect your services"
-    subtitle = "Choose mobile money, banking, databases and API services. Google ecosystem tools are installed as plugins."
+    nav_title = "Your integrations"
+    nav_hint = "Added by you, later"
+    title = "Integrations start empty"
+    subtitle = ("Nothing is pre-configured. After launch, open Integrations and add whatever you "
+                "use: any REST API, mobile money, bank, database, messaging service "
+                "(WhatsApp, SMS, Telegram), MCP server or custom system.")
 
     def __init__(self):
         super().__init__()
         page, column = make_section(14)
-        grid = QGridLayout()
-        grid.setSpacing(10)
-        self.tiles: dict[str, AppTile] = {}
-        for index, key in enumerate(SUGGESTED_APPS):
-            item = CATALOG.get(key)
-            if item is None:
-                continue
-            tile = AppTile(key, item.name)
-            self.tiles[key] = tile
-            grid.addWidget(tile, index // COLUMNS, index % COLUMNS)
-        for col in range(COLUMNS):
-            grid.setColumnStretch(col, 1)
-        column.addLayout(grid)
-        column.addWidget(label("Optional. Skipping this step is fine.", "caption"))
+        column.addWidget(label(
+            "Every integration is a form you fill in: address, sign-in details and any extra "
+            "settings your provider needs. Nothing here is required to continue.", "caption", True))
         column.addStretch(1)
-        self.add_section("Apps", page)
+        self.add_section("Integrations", page)
 
     def selected(self) -> list[str]:
-        return [key for key, tile in self.tiles.items() if tile.isChecked()]
+        return []
 
     def collect(self) -> dict:
-        return {"apps": self.selected()}
+        return {"apps": []}

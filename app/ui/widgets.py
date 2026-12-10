@@ -275,16 +275,21 @@ class Chips(QWidget):
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self.buttons = {}
-        for it in items:
-            b = QPushButton(it)
+        for entry in items:
+            # An entry is a text, or (text, icon name) to show an icon in the chip.
+            text, icon_name = entry if isinstance(entry, tuple) else (entry, "")
+            b = QPushButton(text)
+            if icon_name:
+                b.setIcon(icon(icon_name, theme["text2"], 14))
+                b.setIconSize(QSize(14, 14))
             b.setCheckable(True)
             b.setProperty("variant", variant)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             self.group.addButton(b)
             row.addWidget(b)
-            self.buttons[it] = b
-            b.clicked.connect(lambda _=False, t=it: self.changed.emit(t))
-        self.buttons[current or items[0]].setChecked(True)
+            self.buttons[text] = b
+            b.clicked.connect(lambda _=False, t=text: self.changed.emit(t))
+        self.buttons[(current or (items[0] if isinstance(items[0], str) else items[0][0]))].setChecked(True)
 
     def current(self) -> str:
         for k, b in self.buttons.items():
@@ -348,16 +353,30 @@ class Avatar(QWidget):
 
 
 class LogoMark(QWidget):
-    """Brand mark: gradient rounded square with three linked nodes."""
+    """Brand mark: the organisation logo, or the OfficeMind gradient mark."""
 
     def __init__(self, size: int = 34):
         super().__init__()
         self.setFixedSize(size, size)
+        theme.changed.connect(self._theme_changed)
+
+    def _theme_changed(self, *_):
+        self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
+        if theme.logo is not None and not theme.logo.isNull():
+            scaled = theme.logo.scaled(
+                w, w, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(0, 0, w, w), w * 0.22, w * 0.22)
+            p.setClipPath(path)
+            p.drawPixmap(int((w - scaled.width()) / 2), int((w - scaled.height()) / 2), scaled)
+            p.setClipping(False)
+            return
         g = QLinearGradient(0, 0, w, w)
         g.setColorAt(0, QColor("#ff8a5c"))
         g.setColorAt(1, QColor("#ff4f7b"))

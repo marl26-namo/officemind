@@ -1,6 +1,8 @@
-"""Workflows tab: every workflow in the organisation, its agent, employee and status.
+"""Workflows tab: every ``.flow`` file in the workspace, its agent, employee and status.
 
-UI only. Data comes from the in-memory lists in app.data.sample.
+Workflows are read from the workspace folder. Agents and employees are still the
+demo lists in app.data.sample (the online database will replace them); a flow keeps
+their ids and a readable snapshot, so it shows correctly even when they are missing.
 """
 from __future__ import annotations
 
@@ -11,6 +13,8 @@ from PySide6.QtWidgets import (
 )
 
 from ...data import sample
+from ...services.flow_library import FlowLibrary
+from ...services.workspace import Workspace
 from ...data.integrations import CATALOG
 from ..icons import node_pixmap
 from ..widgets import Badge, Card, Chips, IconButton, IconLabel, label
@@ -21,11 +25,32 @@ FILTERS = {"All": None, "Running": "running", "Active": "active",
 STATUS_ORDER = ["running", "active", "failed", "paused", "draft"]
 
 
-def agent_line(agent_id: str) -> str:
-    emp = sample.agent_employee(agent_id)
-    if not emp:
+def _person(links: dict) -> dict:
+    """Agent and employee of a flow: live record when known, else the saved snapshot."""
+    agent_id, employee_id = links.get("agent_id", ""), links.get("employee_id", "")
+    snapshot = links.get("agent") or {}
+    emp = sample.employee(employee_id) or sample.agent_employee(agent_id)
+    live = sample.agent(agent_id)
+    return {
+        "agent": live.get("name") or snapshot.get("name") or "",
+        "employee": emp.get("name") or snapshot.get("employee") or "",
+        "position": emp.get("position") or snapshot.get("position") or "",
+        "department": emp.get("department") or snapshot.get("department") or "",
+    }
+
+
+def agent_line(links: dict) -> str:
+    person = _person(links)
+    if not person["employee"]:
         return "No employee mapped"
-    return f"{emp['name']}  ·  {emp['position']}, {emp['department']}"
+    return f"{person['employee']}  ·  {person['position']}, {person['department']}"
+
+
+def agent_snapshot(agent_id: str) -> dict:
+    """What to remember about an agent inside a flow file."""
+    emp = sample.agent_employee(agent_id)
+    return {"name": sample.agent(agent_id).get("name", ""), "employee": emp.get("name", ""),
+            "position": emp.get("position", ""), "department": emp.get("department", "")}
 
 
 def _two_line(top: str, bottom: str, icon_key: str | None = None) -> QWidget:
@@ -57,14 +82,18 @@ def _cell(w: QWidget, stretch: bool = True) -> QWidget:
 
 
 class WorkflowListView(QWidget):
-    open_requested = Signal(str)       # workflow id
+    open_requested = Signal(str)       # workflow file name (without .flow)
+    delete_requested = Signal(str)     # workflow file name (without .flow)
     new_requested = Signal()
 
     HEADS = ["Workflow", "Agent", "Employee and job", "Status", "Last run", "Runs", ""]
 
-    def __init__(self):
+    def __init__(self, library: FlowLibrary | None = None):
         super().__init__()
+        self.library = library
         self.org_name = "your organisation"
+        self._rows: list[dict] = []
+        self._ids: list[str] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(14)
@@ -97,7 +126,7 @@ class WorkflowListView(QWidget):
         card = Card(0, 0)
         self.table = self._build_table()
         card.body.addWidget(self.table)
-        self.empty = label("No workflows match. Clear the search or pick another status.", "muted")
+        self.empty = label("", "muted")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setContentsMargins(0, 24, 0, 24)
         self.empty.hide()
@@ -121,17 +150,23 @@ class WorkflowListView(QWidget):
             h.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((1, 190), (3, 100), (4, 120), (5, 70), (6, 90)):
+        for column, width in ((1, 190), (3, 100), (4, 120), (5, 70), (6, 130)):
             t.setColumnWidth(column, width)
         t.cellDoubleClicked.connect(lambda r, _c: self._open_row(r))
         return t
 
+    def set_library(self, library: FlowLibrary | None) -> None:
+        self.library = library
+        self.new_button.setEnabled(library is not None)
+        self.refresh()
+
     def _ordered(self) -> list[dict]:
-        return sorted(sample.WORKFLOWS, key=lambda w: (STATUS_ORDER.index(w["status"]), w["name"].lower()))
+        rows = self.library.summaries() if self.library else []
+        return sorted(rows, key=lambda w: (STATUS_ORDER.index(w["status"]), w["name"].lower()))
 
     def refresh(self):
-        rows = self._ordered()
-        self._ids = [w["id"] for w in rows]
+        rows = self._rows = self._ordered()
+        self._ids = [w["stem"] for w in rows]
         t = self.table
         t.clearContents()
         t.setRowCount(len(rows))
@@ -140,51 +175,64 @@ class WorkflowListView(QWidget):
             for c in range(len(self.HEADS)):
                 t.setItem(r, c, QTableWidgetItem(""))
             trig = CATALOG[wf["trigger"]].name if wf["trigger"] in CATALOG else wf["trigger"]
-            agent = sample.agent(wf["agent_id"])
-            emp = sample.agent_employee(wf["agent_id"])
+            person = _person(wf["links"])
             text, tone = sample.WORKFLOW_STATUS[wf["status"]]
-            t.setIndexWidget(t.model().index(r, 0), _two_line(wf["name"], trig, wf["trigger"]))
+            second = wf["error"] or f"{wf['stem']}.flow" + (f"  ·  {trig}" if trig else "")
+            t.setIndexWidget(t.model().index(r, 0), _two_line(wf["name"], second, wf["trigger"]))
             agent_cell = QWidget()
             ar = QHBoxLayout(agent_cell)
             ar.setContentsMargins(10, 0, 10, 0)
             ar.setSpacing(8)
             ar.addWidget(IconLabel("bot", 16, "text2"))
-            ar.addWidget(ElidedLabel(agent.get("name", "Unassigned"), "muted"), 1)
+            ar.addWidget(ElidedLabel(person["agent"] or "Unassigned", "muted"), 1)
             t.setIndexWidget(t.model().index(r, 1), agent_cell)
             t.setIndexWidget(t.model().index(r, 2), _two_line(
-                emp.get("name", "—"),
-                f"{emp['position']}  ·  {emp['department']}" if emp else "Assign an agent"))
+                person["employee"] or "—",
+                f"{person['position']}  ·  {person['department']}" if person["employee"]
+                else "Assign an agent"))
             t.setIndexWidget(t.model().index(r, 3), _cell(Badge(text, tone), stretch=False))
-            t.setIndexWidget(t.model().index(r, 4), _cell(ElidedLabel(wf["last_run"], "muted")))
-            t.setIndexWidget(t.model().index(r, 5), _cell(ElidedLabel(f"{wf['runs']:,}", "muted")))
+            stats = wf.get("stats", {})
+            t.setIndexWidget(t.model().index(r, 4), _cell(ElidedLabel(stats.get("last_run") or "Never", "muted")))
+            t.setIndexWidget(t.model().index(r, 5), _cell(ElidedLabel(f"{stats.get('runs', 0):,}", "muted")))
             open_btn = IconButton("pen", "Edit", "ghost", 13, f"Open {wf['name']} in the editor")
-            open_btn.clicked.connect(lambda _=False, wid=wf["id"]: self.open_requested.emit(wid))
-            t.setIndexWidget(t.model().index(r, 6), _cell(open_btn, stretch=False))
+            open_btn.clicked.connect(lambda _=False, stem=wf["stem"]: self.open_requested.emit(stem))
+            delete_btn = IconButton("trash", "", "ghost", 14, f"Delete {wf['stem']}.flow")
+            delete_btn.clicked.connect(lambda _=False, stem=wf["stem"]: self.delete_requested.emit(stem))
+            actions = QWidget()
+            action_row = QHBoxLayout(actions)
+            action_row.setContentsMargins(6, 0, 6, 0)
+            action_row.setSpacing(2)
+            action_row.addWidget(open_btn)
+            action_row.addWidget(delete_btn)
+            t.setIndexWidget(t.model().index(r, 6), actions)
         self._update_summary()
         self._filter()
 
     def _update_summary(self):
-        counts = {s: sum(1 for w in sample.WORKFLOWS if w["status"] == s) for s in sample.WORKFLOW_STATUS}
+        counts = {s: sum(1 for w in self._rows if w["status"] == s) for s in sample.WORKFLOW_STATUS}
         self.subtitle.setText(
-            f"{len(sample.WORKFLOWS)} workflows in {self.org_name}  ·  {counts['running']} running  ·  "
-            f"{counts['active']} active  ·  {counts['paused']} paused  ·  {counts['draft']} draft")
+            f"{len(self._rows)} workflow{'s' if len(self._rows) != 1 else ''} in {self.org_name}  ·  "
+            f"{counts['running']} running  ·  {counts['active']} active  ·  "
+            f"{counts['paused']} paused  ·  {counts['draft']} draft")
         for name, status in FILTERS.items():
-            n = len(sample.WORKFLOWS) if status is None else counts[status]
+            n = len(self._rows) if status is None else counts[status]
             self.chips.buttons[name].setText(f"{name}  {n}")
 
     def _filter(self):
         q = self.search.text().strip().lower()
         want = FILTERS[self.chips.current()]
         shown = 0
-        by_id = {w["id"]: w for w in sample.WORKFLOWS}
-        for r, wid in enumerate(self._ids):
-            wf = by_id[wid]
-            haystack = " ".join([wf["name"], sample.agent(wf["agent_id"]).get("name", ""),
-                                 agent_line(wf["agent_id"])]).lower()
+        for r, wf in enumerate(self._rows):
+            person = _person(wf["links"])
+            haystack = " ".join([wf["name"], wf["stem"], person["agent"], person["employee"],
+                                 person["position"]]).lower()
             ok = (want is None or wf["status"] == want) and q in haystack
             self.table.setRowHidden(r, not ok)
             shown += ok
         self.table.setVisible(shown > 0)
+        self.empty.setText(
+            "No workflows match. Clear the search or pick another status." if self._rows else
+            "No workflows yet. Choose New workflow to create your first .flow file.")
         self.empty.setVisible(shown == 0)
 
     def _open_row(self, r: int):
@@ -199,8 +247,9 @@ class WorkflowListView(QWidget):
 class NewWorkflowDialog(QDialog):
     """Name the workflow, choose its agent (and so its employee and job), choose a trigger."""
 
-    def __init__(self, org_name: str, parent=None):
+    def __init__(self, org_name: str, library: FlowLibrary | None = None, parent=None):
         super().__init__(parent)
+        self.library = library
         self.setWindowTitle("New workflow")
         self.setMinimumWidth(460)
         self.wants_agents_page = False
@@ -232,6 +281,8 @@ class NewWorkflowDialog(QDialog):
         self.name = QLineEdit(placeholderText="e.g. Purchase order approval")
         self.name.textChanged.connect(self._validate)
         root.addWidget(self.name)
+        self.file_hint = label("", "caption", True)
+        root.addWidget(self.file_hint)
 
         root.addWidget(label("Agent", "fieldLabel"))
         self.agent = QComboBox()
@@ -288,7 +339,8 @@ class NewWorkflowDialog(QDialog):
         self.emp_card.setVisible(bool(emp))
         if emp:
             boss = sample.employee(emp.get("manager_id", ""))
-            busy = [w["name"] for w in sample.WORKFLOWS if w["agent_id"] == agent_id]
+            busy = [w["name"] for w in (self.library.summaries() if self.library else [])
+                    if w["links"].get("agent_id") == agent_id]
             self.emp_name.setText(emp["name"])
             self.emp_job.setText(f"{emp['position']}  ·  {emp['department']}")
             reports = f"Reports to {boss['name']}, {boss['position']}" if boss else "Top of the department"
@@ -300,8 +352,9 @@ class NewWorkflowDialog(QDialog):
 
     def _validate(self):
         name = self.name.text().strip()
-        taken = any(w["name"].lower() == name.lower() for w in sample.WORKFLOWS)
+        taken = bool(name) and self.library is not None and self.library.name_taken(name)
         self.error.setText("A workflow with this name already exists." if taken else "")
+        self.file_hint.setText(f"Saved as workflows/{Workspace.stem_for(name)}.flow" if name and not taken else "")
         self.error.setVisible(taken)
         self.create.setEnabled(bool(name) and not taken and bool(self.agent.currentData()))
 

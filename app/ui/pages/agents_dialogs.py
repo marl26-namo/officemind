@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QVBoxLayout, QStackedWidget, QPushButton,
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...agents.channels import SECRET_NAMES, ChannelConfig
+from ...agents.routines import KINDS, ai_routines, external_steps
 from ...agents.store import CHANNELS, OrgStore, ValidationError
 from ...agents.workflows import TEMPLATES, WorkflowError, validate_workflows, template_for
 
@@ -19,6 +21,129 @@ def _buttons(dialog: QDialog) -> QDialogButtonBox:
     box.accepted.connect(dialog.accept)
     box.rejected.connect(dialog.reject)
     return box
+
+
+class RoutinesEditor(QWidget):
+    """The ordered steps an employee does for each routine.
+
+    Knowledge and Document steps stay in the AI agent. Messaging, Payment and
+    Integration steps become nodes in the editor after the AI agent.
+    """
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cards: list[dict] = []
+        self._quiet = False
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(8)
+        hint = QLabel("Add each routine as the steps the person does in order. Knowledge and "
+                      "Document steps stay inside the AI agent; Messaging, Payment and "
+                      "Integration steps become nodes after it.")
+        hint.setWordWrap(True)
+        col.addWidget(hint)
+        self.holder = QWidget()
+        self.holder_col = QVBoxLayout(self.holder)
+        self.holder_col.setContentsMargins(0, 0, 0, 0)
+        self.holder_col.setSpacing(10)
+        col.addWidget(self.holder)
+        add = QPushButton("+  Add routine")
+        add.clicked.connect(lambda: self.add_routine())
+        col.addWidget(add, 0)
+
+    # ---- reading / writing
+    def set(self, routines: list[dict] | None) -> None:
+        self._quiet = True
+        for card in self._cards:
+            card["card"].setParent(None)
+            card["card"].deleteLater()
+        self._cards = []
+        for routine in routines or []:
+            self.add_routine(routine)
+        self._quiet = False
+
+    def get(self) -> list[dict]:
+        out = []
+        for card in self._cards:
+            steps = [{"text": text.text().strip(), "kind": kind.currentData()}
+                     for text, kind, _ in card["steps"] if text.text().strip()]
+            name = card["name"].text().strip()
+            if name or steps:
+                out.append({"id": card["id"], "name": name or "Routine", "steps": steps})
+        return out
+
+    def _emit(self) -> None:
+        if not self._quiet:
+            self.changed.emit()
+
+    # ---- building
+    def add_routine(self, routine: dict | None = None) -> None:
+        routine = routine or {}
+        card = QWidget()
+        box = QVBoxLayout(card)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        head = QHBoxLayout()
+        name = QLineEdit(routine.get("name", ""))
+        name.setPlaceholderText("Routine name, e.g. Write a meeting document")
+        name.textChanged.connect(lambda *_: self._emit())
+        remove = QPushButton("Remove")
+        head.addWidget(name, 1)
+        head.addWidget(remove)
+        box.addLayout(head)
+        steps_box = QVBoxLayout()
+        steps_box.setSpacing(4)
+        box.addLayout(steps_box)
+        entry = {"id": routine.get("id") or "", "card": card, "name": name, "steps": [],
+                 "steps_box": steps_box}
+        self._cards.append(entry)
+        remove.clicked.connect(lambda: self._remove_routine(entry))
+        add_step = QPushButton("+  Add step")
+        add_step.clicked.connect(lambda: self._add_step(entry))
+        box.addWidget(add_step, 0)
+        for step in routine.get("steps", []):
+            self._add_step(entry, step)
+        if not routine:
+            self._add_step(entry)
+        self.holder_col.addWidget(card)
+        self._emit()
+
+    def _add_step(self, entry: dict, step: dict | None = None) -> None:
+        step = step or {}
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(6)
+        text = QLineEdit(step.get("text", ""))
+        text.setPlaceholderText("What the person does in this step")
+        text.textChanged.connect(lambda *_: self._emit())
+        kind = QComboBox()
+        for k in KINDS:
+            kind.addItem(k, k)
+        kind.setCurrentIndex(max(0, kind.findData(step.get("kind", "Knowledge"))))
+        kind.currentIndexChanged.connect(lambda *_: self._emit())
+        drop = QPushButton("−")
+        drop.setFixedWidth(30)
+        line.addWidget(text, 1)
+        line.addWidget(kind)
+        line.addWidget(drop)
+        entry["steps_box"].addWidget(row)
+        entry["steps"].append((text, kind, row))
+        drop.clicked.connect(lambda: self._remove_step(entry, (text, kind, row)))
+        self._emit()
+
+    def _remove_step(self, entry: dict, step: tuple) -> None:
+        entry["steps"] = [s for s in entry["steps"] if s[2] is not step[2]]
+        step[2].setParent(None)
+        step[2].deleteLater()
+        self._emit()
+
+    def _remove_routine(self, entry: dict) -> None:
+        self._cards = [c for c in self._cards if c is not entry]
+        entry["card"].setParent(None)
+        entry["card"].deleteLater()
+        self._emit()
 
 
 class AgentSetupDialog(QDialog):
@@ -41,7 +166,14 @@ class AgentSetupDialog(QDialog):
         for person in people:
             self.employee.addItem(f"{person['name']} — {person['position']}", person['id'])
         self.role = QComboBox(); self.role.setEditable(True); self.role.addItems([*TEMPLATES, "Custom"]); self.role.setCurrentText("Secretary")
+        self.ai_provider = QComboBox()
+        self.ai_provider.addItem("None (set later)", "")
+        from app.services.ai import provider_choices
+        for name, pid in provider_choices():
+            self.ai_provider.addItem(name, pid)
+        self.ai_provider.setToolTip("Add AI providers under Integrations → AI provider.")
         f1.addRow("Employee", self.employee); f1.addRow("Starting role", self.role)
+        f1.addRow("AI provider", self.ai_provider)
         second = QWidget(); f2 = QVBoxLayout(second)
         f2.addWidget(QLabel("Review the agent setup"))
         self.summary = QLabel(); self.summary.setWordWrap(True); f2.addWidget(self.summary)
@@ -65,7 +197,25 @@ class AgentSetupDialog(QDialog):
         if self._step == 1:
             person = self.employee.currentText() or "No employee selected"
             role = self.role.currentText().strip() or "Custom"
-            self.summary.setText(f"Employee: {person}\nRole: {role}\nStarter workflows: {len(template_for(role))}")
+            emp = self.store.get_employee(self.employee.currentData()) or {}
+            routines = emp.get("routines") or []
+            self.summary.setText(
+                f"Employee: {person}\nRole: {role}\nAI provider: {self.ai_provider.currentText()}\n"
+                f"Starter workflows: {len(template_for(role))}\n"
+                f"Routines: {len(routines)}  ·  {len(ai_routines(routines))} learned by the AI  ·  "
+                f"{len(external_steps(routines))} integration step(s)")
+        if self._step == 2:
+            emp = self.store.get_employee(self.employee.currentData()) or {}
+            routines = emp.get("routines") or []
+            if routines:
+                self.summary.setText(
+                    "The agent will start with this employee's routines. Knowledge steps stay "
+                    "inside the AI agent; messaging, payment and integration steps become nodes "
+                    "in the Editor tab.")
+            else:
+                self.summary.setText(
+                    "This employee has no routines yet. Add them when you edit the employee so "
+                    "the agent knows each step of their work.")
 
     def _back(self): self._step = max(0, self._step - 1); self._sync()
 
@@ -75,7 +225,7 @@ class AgentSetupDialog(QDialog):
         if self._step < 2:
             self._step += 1; self._sync(); return
         try:
-            self.store.create_agent(self.employee.currentData(), self.role.currentText().strip() or "Custom", template_for(self.role.currentText().strip()))
+            self.store.create_agent(self.employee.currentData(), self.role.currentText().strip() or "Custom", template_for(self.role.currentText().strip()), ai_provider_id=self.ai_provider.currentData() or "")
         except ValidationError as exc:
             QMessageBox.warning(self, "Can't create agent", str(exc)); return
         self.accept()
@@ -112,12 +262,16 @@ class EmployeeDialog(QDialog):
         self.leave.setRange(0, 365)
         current = store.balance(employee["id"], "annual") if employee else None
         self.leave.setValue(21 if current is None else current)
+        self.routines = RoutinesEditor()
+        self.routines.set((employee or {}).get("routines") or [])
         for caption, widget in (("Name", self.name), ("Position", self.position),
                                 ("Department", self.department), ("Email", self.email),
-                                ("Phone / WhatsApp", self.phone), ("Reports to", self.manager),
+                                ("Phone / messaging number", self.phone), ("Reports to", self.manager),
                                 ("Contact them by", self.channel),
-                                ("Annual leave days left", self.leave)):
+                                ("Annual leave days left", self.leave),
+                                ("Work routines", self.routines)):
             form.addRow(caption, widget)
+        self.setMinimumWidth(620)
         root = QVBoxLayout(self)
         root.addLayout(form)
         root.addWidget(_buttons(self))
@@ -129,7 +283,7 @@ class EmployeeDialog(QDialog):
                 name=self.name.text(), position=self.position.text(), department=self.department.text(),
                 email=self.email.text(), phone=self.phone.text(),
                 manager_id=self.manager.currentData() or None, channel=self.channel.currentText(),
-                annual_leave_days=self.leave.value())
+                annual_leave_days=self.leave.value(), routines=self.routines.get())
         except ValidationError as exc:
             QMessageBox.warning(self, "Can't save employee", str(exc))
             return
@@ -169,7 +323,7 @@ class WorkflowDialog(QDialog):
 
 
 class ChannelsDialog(QDialog):
-    """Email and WhatsApp connection settings. Passwords/tokens go to the secure store."""
+    """Email and messaging (WhatsApp, SMS, Telegram or any custom API) settings. Passwords/tokens go to the secure store."""
 
     def __init__(self, store: OrgStore, parent=None):
         super().__init__(parent)
@@ -211,6 +365,13 @@ class ChannelsDialog(QDialog):
 
         whatsapp = QWidget()
         whatsapp_form = QFormLayout(whatsapp)
+        self.messaging = QComboBox()
+        self.messaging.addItem("Built-in WhatsApp Cloud settings below", "")
+        from app.agents.channels import messaging_choices
+        for name, rid in messaging_choices():
+            self.messaging.addItem(name, rid)
+        self.messaging.setCurrentIndex(max(0, self.messaging.findData(self.cfg.messaging_integration_id)))
+        whatsapp_form.addRow("Send messages through", self.messaging)
         whatsapp_form.addRow("WhatsApp phone number ID",
                              self._field("whatsapp_phone_id"))
         whatsapp_form.addRow("Webhook listen address",
@@ -222,7 +383,7 @@ class ChannelsDialog(QDialog):
         self._secret_field(whatsapp_form, "whatsapp_token", "WhatsApp access token")
         self._secret_field(whatsapp_form, "whatsapp_app_secret", "WhatsApp app secret")
         self._secret_field(whatsapp_form, "whatsapp_verify_token", "WhatsApp verify token")
-        self.tabs.addTab(whatsapp, "3. WhatsApp")
+        self.tabs.addTab(whatsapp, "3. Messaging")
 
         note = QLabel("Secrets are stored in Windows Credential Manager (or set the matching "
                       "OFFICEMIND_* environment variable). Restart the service after changing channels. "
@@ -253,6 +414,7 @@ class ChannelsDialog(QDialog):
             setattr(cfg, key, edit.text().strip())
         cfg.smtp_port, cfg.smtp_security = self.smtp_port.value(), self.security.currentText()
         cfg.webhook_port, cfg.require_mail_auth = self.webhook_port.value(), self.require_auth.isChecked()
+        cfg.messaging_integration_id = self.messaging.currentData() or ""
         cfg.save(self.store)
         failed = []
         from ...services.credentials import save_provider_key

@@ -19,7 +19,12 @@ class TypeSchemaTests(unittest.TestCase):
             self.assertEqual(len(keys), len(set(keys)), name)
             for f in spec.fields:
                 if f.when:
-                    self.assertIn(f.when[0], keys, f"{name}.{f.key}")
+                    pairs = (f.when,) if isinstance(f.when[0], str) else tuple(f.when)
+                    for key, value in pairs:
+                        self.assertIn(key, keys, f"{name}.{f.key}")
+                        self.assertIn(value,
+                                      {o for other in spec.fields if other.key == key
+                                       for o in other.options}, f"{name}.{f.key}")
 
     def test_fields_change_with_authentication_choice(self):
         keys = lambda v: {f.key for f in visible_fields("REST API", v)}
@@ -126,42 +131,65 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(IntegrationStore(self.path).items(), [])
         self.assertTrue(self.path.with_suffix(".json.bak").exists())
 
-    def test_installed_plugins_persist_and_ignore_unknown_keys(self):
+    def test_no_online_plugins_ship_with_the_app(self):
+        self.assertEqual(ONLINE_PLUGINS, [])
         path = Path(self.dir.name) / "plugins.json"
         path.write_text(json.dumps(["plugin_gmail", "bogus"]), encoding="utf-8")
-        state = InstalledPlugins(path)
-        self.assertEqual(state.keys(), {"plugin_gmail"})
-        state.set_installed("plugin_github", True)
-        self.assertEqual(InstalledPlugins(path).keys(), {"plugin_gmail", "plugin_github"})
+        self.assertEqual(InstalledPlugins(path).keys(), set())
         with self.assertRaises(KeyError):
-            state.set_installed("bogus", True)
+            InstalledPlugins(path).set_installed("bogus", True)
 
 
 class CatalogSyncTests(unittest.TestCase):
     def tearDown(self):
         sync_catalog([], set())
 
-    def test_installed_plugin_and_custom_become_nodes(self):
-        first = ONLINE_PLUGINS[0]
+    def test_custom_becomes_a_node(self):
         record = {"id": "custom_x1", "name": "Orders hook", "type": "Webhook",
                   "description": "", "config": {"direction": "Incoming (trigger)", "path": "/o"}}
-        sync_catalog([record], {first.key})
-        self.assertEqual(CATALOG[first.key].category, "Online apps")
-        self.assertEqual(CATALOG[first.key].actions, first.actions)
+        sync_catalog([record], set())
         self.assertTrue(CATALOG["custom_x1"].trigger)
         self.assertEqual(CATALOG["custom_x1"].actions, ("Receive event",))
         self.assertEqual(CATALOG["custom_x1"].category, "Custom")
 
-    def test_uninstall_and_remove_take_nodes_out_of_the_catalog(self):
-        first = ONLINE_PLUGINS[0]
-        sync_catalog([], {first.key})
+    def test_remove_takes_nodes_out_of_the_catalog(self):
+        sync_catalog([{"id": "custom_y", "name": "Y", "type": "Custom", "description": "",
+                       "config": {"url": "https://y.example.test"}}], set())
+        self.assertIn("custom_y", CATALOG)
         sync_catalog([], set())
-        self.assertNotIn(first.key, CATALOG)
+        self.assertNotIn("custom_y", CATALOG)
 
     def test_sync_never_touches_builtin_items(self):
         before = {k for k, v in CATALOG.items() if not v.dynamic}
-        sync_catalog([], {ONLINE_PLUGINS[0].key})
+        sync_catalog([], set())
         self.assertTrue(before <= set(CATALOG))
+        self.assertTrue(all(CATALOG[k].core for k in before))
+
+    def test_ai_provider_and_messaging_types_are_custom(self):
+        from app.services import ai
+        from app.agents import channels
+        records = [
+            {"id": "custom_ai", "name": "Claude", "type": "AI provider", "description": "",
+             "config": {"api_format": "Anthropic Messages", "url": "https://api.anthropic.com",
+                        "model": "m", "api_key": "k"}},
+            {"id": "custom_wa", "name": "WhatsApp", "type": "Messaging channel", "description": "",
+             "config": {"service": "WhatsApp", "direction": "Both", "url": "https://w.example.test/send"}},
+            {"id": "custom_any", "name": "Anything", "type": "Custom", "description": "",
+             "config": {"url": "https://a.example.test", "extra": "{\"x\": 1}"}},
+        ]
+        sync_catalog(records, set())
+        self.assertEqual(ai.provider_choices(), [("Claude", "custom_ai")])
+        self.assertEqual(channels.messaging_choices(), [("WhatsApp", "custom_wa")])
+        self.assertEqual(CATALOG["custom_any"].kind, "Custom")
+        sync_catalog([], set())
+        self.assertEqual(ai.provider_choices(), [])
+        self.assertEqual(channels.messaging_choices(), [])
+
+    def test_every_type_accepts_extra_json_and_rejects_bad_json(self):
+        for name in ("AI provider", "Messaging channel", "Custom", "REST API", "Database"):
+            self.assertIn("extra", [f.key for f in INTEGRATION_TYPES[name].fields], name)
+        errors = validate_integration("Custom", "N", {"auth": "None", "extra": "[1]"})
+        self.assertIn("extra", errors)
 
     def test_mcp_servers_use_the_plug_icon_and_online_apps_group(self):
         record = {"id": "custom_m1", "name": "Docs server", "type": "MCP server",
@@ -169,9 +197,6 @@ class CatalogSyncTests(unittest.TestCase):
         sync_catalog([record], set())
         self.assertEqual(CATALOG["custom_m1"].glyph, "plug")
         self.assertEqual(INTEGRATION_TYPES["MCP server"].category, "Online apps")
-
-    def test_google_sheets_is_offered(self):
-        self.assertIn("Google Sheets", [p.name for p in ONLINE_PLUGINS])
 
     def test_outgoing_webhook_action(self):
         self.assertEqual(actions_for("Webhook", {"direction": "Outgoing (action)"}), ("Send event",))

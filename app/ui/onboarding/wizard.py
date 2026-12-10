@@ -36,12 +36,19 @@ class _Backdrop(QWidget):
 class SetupWizard(QWidget):
     completed = Signal(dict)
     exit_requested = Signal()
+    open_workspace_requested = Signal()
+    restore_requested = Signal()
 
     def __init__(self, user_name: str = "", user_email: str = ""):
         super().__init__()
         self.user_name = user_name
         self.user_email = user_email
         self.steps = build_steps(user_name)
+        for step in self.steps:
+            requests = getattr(step, "requests", None)
+            if requests is not None:
+                requests.open_existing.connect(self.open_workspace_requested)
+                requests.restore_backup.connect(self.restore_requested)
         self.step_index = 0
         self.section_index = 0
         self._reached = {i: 0 for i in range(len(self.steps))}

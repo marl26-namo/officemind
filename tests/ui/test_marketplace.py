@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit
 from app.data.integrations import CATALOG, ONLINE_PLUGINS
 from app.services.integrations import INTEGRATION_TYPES, sync_catalog
 from app.ui.icons import clear_node_icon_cache, node_pixmap
+from app.services.workspace import Workspace
 from app.ui.integration_hub import IntegrationHub
 from app.ui.pages.integration_dialog import AddIntegrationDialog
 
@@ -82,6 +83,21 @@ class AddIntegrationDialogTests(unittest.TestCase):
         dialog._save()
         self.assertEqual(dialog.result_data["config"]["connection"], "postgresql://localhost/example")
 
+    def test_google_sheets_has_a_sign_in_button_instead_of_a_copied_token(self):
+        dialog = self.make_dialog()
+        dialog.kind.setCurrentIndex(dialog.kind.findData("Google Sheets"))
+        form = dialog.forms["Google Sheets"]
+        self.assertIn("sign_in", form.buttons)
+        self.assertEqual(form.buttons["sign_in"].text(), "Sign in with Google")
+        self.assertIn("refresh_token", form.inputs)
+        dialog.name.setText("Budget")
+        form.inputs["url"].setText("https://docs.google.com/spreadsheets/d/abc-123_XY/edit")
+        form.inputs["client_id"].setText("123-abc.apps.googleusercontent.com")
+        form.inputs["token"].setText("ya29.token")
+        dialog._save()
+        self.assertEqual(dialog.result_data["config"]["token"], "ya29.token")
+        self.assertNotIn("sign_in", dialog.result_data["config"])
+
     def test_editing_loads_existing_values(self):
         record = {"id": "custom_1", "name": "Hook", "type": "Webhook", "description": "d",
                   "config": {"direction": "Incoming (trigger)", "path": "/orders"}}
@@ -99,22 +115,19 @@ class HubTests(unittest.TestCase):
     def tearDown(self):
         sync_catalog([], set())
 
-    def test_installing_a_plugin_and_adding_an_integration_create_nodes(self):
+    def test_adding_a_custom_integration_creates_a_node(self):
         with tempfile.TemporaryDirectory() as folder:
-            hub = IntegrationHub(Path(folder))
+            hub = IntegrationHub(Workspace.create(folder, "Test", "password123"))
             changes = []
             hub.changed.connect(lambda: changes.append(1))
-            plugin = ONLINE_PLUGINS[0]
-            hub.set_installed(plugin.key, True)
+            self.assertEqual(ONLINE_PLUGINS, [])
             record = hub.add_custom("Billing", "REST API", "", {"url": "https://b.example.test"},
                                     "google.png")
-            self.assertIn(plugin.key, CATALOG)
             self.assertIn(record["id"], CATALOG)
             self.assertEqual(CATALOG[record["id"]].icon, "google.png")
-            self.assertEqual(len(changes), 2)
-            hub.set_installed(plugin.key, False)
+            self.assertEqual(len(changes), 1)
             hub.remove_custom(record["id"])
-            self.assertNotIn(plugin.key, CATALOG)
+            self.assertNotIn(record["id"], CATALOG)
             self.assertNotIn(record["id"], CATALOG)
 
     def test_uploaded_icons_are_saved_in_node_icon_folder(self):

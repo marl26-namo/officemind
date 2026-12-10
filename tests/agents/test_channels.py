@@ -190,3 +190,45 @@ class Webhook(Org):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CustomMessagingTests(unittest.TestCase):
+    def tearDown(self):
+        channels.register_messaging([])
+
+    def test_custom_messaging_integration_sends_with_template_and_auth(self):
+        channels.register_messaging([{
+            "id": "custom_sms", "name": "Any SMS", "type": "Messaging channel",
+            "config": {"url": "https://sms.example.test/send", "auth": "Bearer token",
+                       "token": "T", "body": '{"phone": "{{to}}", "text": "{{message}}"}'}}])
+        seen = {}
+
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return b"{}"
+
+        def opener(request, timeout=0):
+            seen["url"], seen["body"] = request.full_url, json.loads(request.data)
+            seen["auth"] = request.get_header("Authorization")
+            return Resp()
+        channels.send_via_integration("custom_sms", "265888", 'Hi "you"', opener)
+        self.assertEqual(seen["body"], {"phone": "265888", "text": 'Hi "you"'})
+        self.assertEqual(seen["auth"], "Bearer T")
+        cfg = channels.ChannelConfig(messaging_integration_id="custom_sms")
+        self.assertTrue(cfg.can_message)
+        with self.assertRaises(channels.DeliveryError):
+            channels.send_via_integration("missing", "1", "x", opener)
+
+
+class AgentAIProviderTests(unittest.TestCase):
+    def test_agent_can_be_linked_to_an_ai_provider(self):
+        from app.agents.store import OrgStore
+        from app.agents.workflows import template_for
+        store = OrgStore(":memory:")
+        emp = store.save_employee(name="Sam", position="Secretary", email="s@example.com")
+        agent_id = store.create_agent(emp, "Secretary", template_for("Secretary"),
+                                      ai_provider_id="custom_ai")
+        self.assertEqual(store.get_agent(agent_id)["ai_provider_id"], "custom_ai")
+        store.set_agent_ai_provider(agent_id, "")
+        self.assertEqual(store.get_agent(agent_id)["ai_provider_id"], "")

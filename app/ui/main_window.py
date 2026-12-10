@@ -1,17 +1,22 @@
-"""Main window: collapsible sidebar, top bar, page stack, theme switching."""
+"""Main window: collapsible sidebar, top bar, page stack."""
 from PySide6.QtCore import QElapsedTimer, QPoint, QSettings, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QFrame, QHBoxLayout, QLineEdit, QMainWindow,
-    QMenu, QScrollArea, QToolButton, QVBoxLayout, QWidget,
+    QMenu, QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
+from ..services.branding import load_workspace
+from ..services.workspace import Workspace
 from .icons import app_icon, icon
+from .integration_hub import bind_workspace
+from .ops_hub import bind_ops_workspace
+from .pages.action_centre import ActionCentrePage
 from .pages.agents import AgentsPage
 from .pages.assistant import AssistantPage
 from .pages.builder import BuilderPage
 from .pages.dashboard import DashboardPage
-from .pages.email import EmailPage
+from .pages.integration_tests import IntegrationTestPage
 from .pages.logs import LogsPage
 from .pages.marketplace import MarketplacePage
 from .pages.settings import SettingsPage
@@ -23,10 +28,18 @@ NAV = [
                    ("builder", "Workflows", "workflow")]),
     ("AI STUDIO", [("assistant", "AI Assistant", "sparkles"),
                    ("agents", "AI Agents", "users")]),
-    ("CONNECT", [("marketplace", "Integrations", "plug")]),
-    ("OPERATIONS", [("email", "Email", "mail"),
+    ("CONNECT", [("marketplace", "Integrations", "plug"),
+                  ("tests", "Test connections", "bolt")]),
+    ("OPERATIONS", [("actions", "Action Centre", "check"),
                     ("logs", "Executions", "list")]),
 ]
+
+
+EDGE_TOGGLE = 26     # width of the collapse button on the sidebar edge
+
+
+def workspace_title(workspace: Workspace | None) -> str:
+    return workspace.name if workspace else "No workspace"
 
 
 class ProfileAvatar(Avatar):
@@ -151,8 +164,13 @@ class StartupLoader(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    workspace_switch_requested = Signal(object)    # a restored Workspace to open instead
+
+    def __init__(self, workspace: Workspace | None = None):
         super().__init__()
+        self.workspace = workspace
+        bind_workspace(workspace)       # integrations and database connections live in the workspace
+        bind_ops_workspace(workspace)   # governed connectors and operations records
         self.setWindowTitle("OfficeMind")
         self.setWindowIcon(app_icon())
         self.resize(1440, 900)
@@ -174,15 +192,23 @@ class MainWindow(QMainWindow):
 
         self.pages: dict[str, QWidget] = {}
         self.stack = FadeStackedWidget()
-        for key, cls in [("dashboard", DashboardPage), ("builder", BuilderPage),
-                         ("assistant", AssistantPage), ("agents", AgentsPage),
-                         ("marketplace", MarketplacePage),
-                         ("email", EmailPage),
-                         ("logs", LogsPage)]:
-            self.pages[key] = cls()
+        for key, build in [("dashboard", DashboardPage),
+                           ("builder", lambda: BuilderPage(workspace)),
+                           ("assistant", AssistantPage),
+                           ("agents", lambda: AgentsPage(workspace=workspace)),
+                           ("marketplace", MarketplacePage),
+                           ("actions", ActionCentrePage),
+                           ("tests", IntegrationTestPage),
+                           ("logs", LogsPage)]:
+            self.pages[key] = build()
             self.stack.addWidget(self.pages[key])
         self.pages["builder"].open_agents_requested.connect(lambda: self.go("agents"))
-        self.settings_page = SettingsPage()
+        self.pages["assistant"].open_operations.connect(self._open_operation)
+        self.pages["agents"].sync_org()
+        self.pages["agents"].edit_workflows_requested.connect(self._edit_agent_workflow)
+        self.settings_page = SettingsPage(workspace)
+        if hasattr(self.settings_page, "backup_page"):
+            self.settings_page.backup_page.switch_workspace.connect(self.workspace_switch_requested)
         self.pages["settings"] = self.settings_page
         self.stack.addWidget(self.settings_page)
 
@@ -197,10 +223,11 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.search.setFocus)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self.toggle_sidebar)
 
-        saved = self._settings.value("theme", "dark")
+        self._theme_dirty = False
+        branding = load_workspace(self.workspace)
+        theme.set_branding(branding if not branding.is_default else None)
         theme.changed.connect(self._on_theme)
-        theme.set_theme(saved if saved in ("dark", "light") else "dark")
-        self._on_theme(theme.name)
+        self._on_theme("dark")
         self.go("dashboard")
         self.loading_overlay = StartupLoader(self.stack)
         QTimer.singleShot(0, self.loading_overlay.start)
@@ -223,8 +250,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "ask_btn"):
             self.ask_btn.setText("" if self.width() < 900 else "Ask AI")
             self.ask_btn.setToolTip("Ask AI" if self.width() < 900 else "")
-        if hasattr(self, "theme_btn"):
-            theme.set_window_width(self.width())   # re-styles only when a breakpoint is crossed
+        self._place_collapse_button()
+        theme.set_window_width(self.width())   # re-styles only when a breakpoint is crossed
 
     # ------------------------------------------------------------ sidebar
     def _build_sidebar(self) -> QFrame:
@@ -286,12 +313,18 @@ class MainWindow(QMainWindow):
         self.main_nav_widget = nav_content
         col.addWidget(self.nav_scroll, 1)
 
+        self.brand_gap = QWidget()
+        self.brand_gap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        brand.addWidget(self.brand_gap)
+        # The collapse button sits on the sidebar edge, not inside it, so the
+        # logo stays clear when the sidebar is collapsed.
         self.collapse_btn = IconButton(
-            "panel-left", "", "icon", 18, "Collapse sidebar (Ctrl+B)")
-        self.collapse_btn.setFixedSize(32, 32)
+            "panel-left", "", "icon", 16, "Collapse sidebar (Ctrl+B)")
+        self.collapse_btn.setObjectName("EdgeToggle")
+        self.collapse_btn.setFixedSize(EDGE_TOGGLE, EDGE_TOGGLE)
         self.collapse_btn.clicked.connect(self.toggle_sidebar)
-        brand.addStretch()
-        brand.addWidget(self.collapse_btn)
+        self.collapse_btn.setParent(self.centralWidget())
+        self.collapse_btn.raise_()
 
         self.sidebar_separator = QFrame(objectName="Divider")
         self.sidebar_separator.setFixedHeight(1)
@@ -328,10 +361,14 @@ class MainWindow(QMainWindow):
         for b in self.nav_buttons.values():
             b.set_collapsed(c)
         self.settings_back_button.set_collapsed(c)
-        self.collapse_btn.setFixedSize(26 if c else 32, 26 if c else 32)
         self.logo_mark.setFixedSize(24 if c else 34, 24 if c else 34)
         self.logo_mark.setVisible(True)
         self.brand_text.setVisible(not c)
+        # Collapsed: centre the logo in the narrow bar and hide the gap.
+        self.brand_layout.setContentsMargins(0, 0, 0, 4)
+        self.brand_gap.setVisible(not c)
+        self.brand_layout.setAlignment(
+            Qt.AlignmentFlag.AlignHCenter if c else Qt.AlignmentFlag.AlignLeft)
         for w in self.captions:
             w.setVisible(not c)
         for layout in self.nav_group_layouts:
@@ -339,6 +376,18 @@ class MainWindow(QMainWindow):
         self.settings_page.set_navigation_collapsed(c)
         self.collapse_btn.setToolTip(
             "Expand sidebar (Ctrl+B)" if c else "Collapse sidebar (Ctrl+B)")
+        self._place_collapse_button()
+
+    def _place_collapse_button(self) -> None:
+        """Centre the edge button on the sidebar's right edge, half over it."""
+        button = getattr(self, "collapse_btn", None)
+        sidebar = getattr(self, "sidebar", None)
+        if button is None or sidebar is None:
+            return
+        size = button.width()
+        y = 16 + (self.logo_mark.height() - size) // 2
+        button.move(sidebar.geometry().right() + 1 - size // 2, y)
+        button.raise_()
 
     # ------------------------------------------------------------ top bar
     def _build_topbar(self) -> QFrame:
@@ -365,15 +414,11 @@ class MainWindow(QMainWindow):
         bell = IconButton("bell", "", "icon", 18, "Notifications")
         bell.setFixedSize(36, 36)
         row.addWidget(bell)
-        self.theme_btn = IconButton("sun", "", "icon", 18, "Switch light / dark")
-        self.theme_btn.setFixedSize(36, 36)
-        self.theme_btn.clicked.connect(self._toggle_theme)
-        row.addWidget(self.theme_btn)
         self.profile_avatar = ProfileAvatar("AM", 32)
         self.profile_avatar.clicked.connect(self._show_profile_menu)
         row.addWidget(self.profile_avatar)
         self.profile_menu = QMenu(self)
-        account_action = QAction("Alex M.", self.profile_menu)
+        account_action = QAction(workspace_title(self.workspace), self.profile_menu)
         account_action.setEnabled(False)
         self.profile_menu.addAction(account_action)
         self.profile_menu.addSeparator()
@@ -390,12 +435,38 @@ class MainWindow(QMainWindow):
     def _logout(self):
         self.close()
 
+    def closeEvent(self, event):
+        """Save the open workflow and let a running backup finish before closing."""
+        try:
+            theme.changed.disconnect(self._on_theme)
+        except (RuntimeError, TypeError):
+            pass
+        builder = self.pages.get("builder")
+        if builder is not None:
+            builder.flush()
+        backup = getattr(self.settings_page, "backup_page", None)
+        if backup is not None:
+            backup.shutdown()
+        super().closeEvent(event)
+
     # ------------------------------------------------------------ behaviour
     def set_organisation(self, name: str):
         """Show the organisation's name in the title bar and the workflow breadcrumb."""
         if name:
             self.setWindowTitle(f"OfficeMind - {name}")
         self.pages["builder"].set_organisation(name)
+
+    def _open_operation(self, proposal_id: str):
+        self.go("actions")
+        page = self.pages["actions"]
+        if proposal_id:
+            page.select(proposal_id)
+        else:
+            page.refresh()
+
+    def _edit_agent_workflow(self, agent_id: str):
+        self.go("builder")
+        self.pages["builder"].open_for_agent(agent_id)
 
     def go(self, key: str):
         if key == "settings":
@@ -413,6 +484,8 @@ class MainWindow(QMainWindow):
         titles["settings"] = "Settings"
         self.crumb.setText(titles[key])
         if key == "builder":
+            self.pages["agents"].sync_org()
+            self.pages["builder"].list_view.refresh()
             self.pages["builder"].view.fit_graph()
 
     def _show_settings_sidebar(self):
@@ -435,7 +508,7 @@ class MainWindow(QMainWindow):
         self.sidebar_separator.show()
         self.settings_nav_button.show()
         self.settings_back_button.hide()
-        self.logo_mark.setVisible(not self._collapsed)
+        self.logo_mark.setVisible(True)     # always clear, the edge button is outside
         self.brand_text.setVisible(not self._collapsed)
         for caption in self.captions:
             caption.setVisible(not self._collapsed)
@@ -447,15 +520,26 @@ class MainWindow(QMainWindow):
         self._show_main_sidebar()
         self.go(previous_page)
 
-    def _toggle_theme(self):
-        theme.toggle()
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._theme_dirty:
+            QTimer.singleShot(0, lambda: self._on_theme("dark"))
 
     def _on_theme(self, name: str):
+        # Windows that are hidden (closed ones from an earlier project) only mark
+        # themselves. Styling them now would restyle every widget on each change.
+        if not self.isVisible():
+            self._theme_dirty = True
+            return
+        self._theme_dirty = False
         QApplication.instance().setStyleSheet(stylesheet(theme.t))
-        self._settings.setValue("theme", name)
+        organisation = theme.branding.organisation if theme.branding is not None else ""
+        self.brand_text.setText(organisation or "OfficeMind")
+        if organisation:
+            self.setWindowTitle(f"{organisation} - OfficeMind")
         self.topbar.setFixedHeight(theme.px(60, 52))
         self.sidebar.setFixedWidth(self._sidebar_width(self._collapsed))
-        self.theme_btn.icon_name = "sun" if name == "dark" else "moon"
+        self._place_collapse_button()
         self.search_action.setIcon(icon("search", theme["text3"], 16))
         self.logout_action.setIcon(icon("logout", theme["err"], 16))
         for w in self.findChildren(QWidget):

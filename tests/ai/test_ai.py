@@ -2,70 +2,75 @@ import json
 import unittest
 from unittest.mock import patch
 
-from app.services.ai import AIError, _provider_setting, generate_reply
+from app.services import ai
+from app.services.ai import AIError, generate_reply, provider_choices, register_providers
 
 
-class FakeResponse:
-    def __init__(self, value):
-        self.body = json.dumps(value).encode("utf-8")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return None
-
-    def read(self, _limit):
-        return self.body
+def record(pid, name, style, **config):
+    return {"id": pid, "name": name, "type": "AI provider",
+            "config": {"api_format": style, "url": "https://api.example.com/v1",
+                       "model": "m1", "api_key": "k", **config}}
 
 
-class AIProviderTests(unittest.TestCase):
-    def _assert_provider(self, provider, response, expected, key=None):
-        with patch("app.services.ai.get_provider_key", return_value=key), patch(
-                "app.services.ai.urlopen", return_value=FakeResponse(response)) as open_url:
-            self.assertEqual(generate_reply(provider, "hello"), expected)
-        request = open_url.call_args.args[0]
-        self.assertEqual(request.get_method(), "POST")
-        self.assertIn(b"hello", request.data)
+class Resp:
+    def __init__(self, data): self.data = data
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def read(self, n=-1): return json.dumps(self.data).encode()
 
-    def test_groq_response(self):
-        self._assert_provider(
-            "groq",
-            {"choices": [{"message": {"content": "Groq says hi"}}]},
-            "Groq says hi",
-            "test-key",
-        )
 
-    def test_gemini_response(self):
-        self._assert_provider(
-            "gemini",
-            {"candidates": [{"content": {"parts": [{"text": "Gemini says hi"}]}}]},
-            "Gemini says hi",
-            "test-key",
-        )
+class CustomProviderTests(unittest.TestCase):
+    def tearDown(self):
+        register_providers([])
 
-    def test_ollama_response(self):
-        self._assert_provider(
-            "ollama",
-            {"message": {"content": "Local model says hi"}},
-            "Local model says hi",
-        )
+    def test_fresh_project_has_no_providers(self):
+        register_providers([])
+        self.assertEqual(provider_choices(), [])
+        with self.assertRaises(AIError):
+            generate_reply("", "hi")
 
-    def test_hosted_provider_requires_a_key(self):
-        with patch("app.services.ai.get_provider_key", return_value=None), patch(
-                "app.services.ai.urlopen") as open_url:
-            with self.assertRaisesRegex(AIError, "GROQ_API_KEY"):
-                generate_reply("groq", "hello")
-        open_url.assert_not_called()
+    def test_only_ai_provider_records_are_registered(self):
+        register_providers([record("a", "Groq", "OpenAI-compatible"),
+                            {"id": "b", "name": "Other", "type": "REST API", "config": {}}])
+        self.assertEqual(provider_choices(), [("Groq", "a")])
 
-    def test_imported_provider_settings_are_used_but_environment_wins(self):
-        with patch.dict("os.environ", {"GROQ_MODEL": ""}), patch(
-                "app.services.ai.QSettings") as settings_type:
-            settings_type.return_value.value.return_value = "imported-model"
-            self.assertEqual(_provider_setting("GROQ_MODEL", "default-model"), "imported-model")
-        with patch.dict("os.environ", {"GROQ_MODEL": "environment-model"}):
-            self.assertEqual(
-                _provider_setting("GROQ_MODEL", "default-model"), "environment-model")
+    def _call(self, rec, reply):
+        register_providers([rec])
+        seen = {}
+
+        def fake(request, timeout=0):
+            seen["url"], seen["headers"] = request.full_url, dict(request.header_items())
+            seen["body"] = json.loads(request.data)
+            return Resp(reply)
+        with patch.object(ai, "urlopen", fake):
+            return generate_reply(rec["id"], "hello"), seen
+
+    def test_openai_compatible(self):
+        text, seen = self._call(record("a", "Groq", "OpenAI-compatible"),
+                                {"choices": [{"message": {"content": " hi "}}]})
+        self.assertEqual(text, "hi")
+        self.assertTrue(seen["url"].endswith("/v1/chat/completions"))
+        self.assertEqual(seen["headers"]["Authorization"], "Bearer k")
+
+    def test_anthropic_messages(self):
+        text, seen = self._call(record("c", "Claude", "Anthropic Messages", system_prompt="Be brief"),
+                                {"content": [{"type": "text", "text": "yo"}]})
+        self.assertEqual(text, "yo")
+        self.assertTrue(seen["url"].endswith("/v1/messages"))
+        self.assertEqual(seen["body"]["system"], "Be brief")
+        self.assertIn("X-api-key", seen["headers"])
+
+    def test_gemini_and_ollama(self):
+        text, seen = self._call(record("g", "Gemini", "Google Gemini"),
+                                {"candidates": [{"content": {"parts": [{"text": "g"}]}}]})
+        self.assertEqual((text, seen["url"].endswith("models/m1:generateContent")), ("g", True))
+        text, seen = self._call(record("o", "Local", "Ollama", api_key=""),
+                                {"message": {"content": "o"}})
+        self.assertEqual((text, seen["url"].endswith("/api/chat")), ("o", True))
+
+    def test_bad_response_is_reported(self):
+        with self.assertRaises(AIError):
+            self._call(record("a", "Groq", "OpenAI-compatible"), {"choices": []})
 
 
 if __name__ == "__main__":

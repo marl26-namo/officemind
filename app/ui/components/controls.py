@@ -1,4 +1,4 @@
-"""Small reusable controls: theme toggle, buttons, password strength meter."""
+"""Small reusable controls: buttons, password strength meter."""
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
@@ -7,20 +7,6 @@ from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from app.ui.theme import theme
 from app.ui.widgets import IconButton, label
-
-
-class ThemeToggle(IconButton):
-    """Sun / moon button that flips the global light / dark theme."""
-
-    def __init__(self):
-        super().__init__("moon", "", "icon", 18, "Switch light / dark")
-        self.setFixedSize(38, 38)
-        self.clicked.connect(lambda _=False: theme.toggle())
-        self.refresh_theme()
-
-    def refresh_theme(self):
-        self.icon_name = "sun" if theme.name == "dark" else "moon"
-        super().refresh_theme()
 
 
 def primary_button(text: str, icon_name: str = "arrow-right") -> IconButton:

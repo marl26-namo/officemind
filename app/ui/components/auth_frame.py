@@ -53,7 +53,7 @@ class AuthFrame(QWidget):
         p.translate(form_w * 0.72, card.height() * 0.78)
         p.rotate(-14)
         paint_logo(p, QRectF(-size / 2, -size / 2, size, size),
-                   0.07 if theme.name == "dark" else 0.10)
+                   0.10)
         p.restore()
 
         pen = QPen(QColor(theme["accent"]), 1.6)

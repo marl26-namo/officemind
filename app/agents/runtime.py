@@ -69,6 +69,8 @@ class AgentRuntime:
             store,
             (lambda to, subj, body, files: channels.send_email_smtp(cfg, to, subj, body, files))
             if cfg.can_send_email else None,
+            (lambda to, body: channels.send_via_integration(cfg.messaging_integration_id, to, body))
+            if cfg.can_use_custom_messaging else
             (lambda to, body: channels.send_whatsapp_cloud(cfg, to, body)) if cfg.can_use_whatsapp else None)
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []

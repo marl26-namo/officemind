@@ -5,17 +5,26 @@ from dataclasses import replace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
-    QMessageBox, QScrollArea, QVBoxLayout, QWidget,
+    QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
+    QMessageBox, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ..icons import NODE_ICON_FILES, node_pixmap, tile_pixmap
 from ...data.integrations import CATALOG, CATEGORIES, ONLINE_PLUGINS
 from ...services.integrations import INTEGRATION_TYPES, custom_as_integration, plugin_as_integration
 from ..integration_hub import get_hub
+from ..ops_hub import get_ops_hub
 from ..responsive import PageMargins
+from .connector_manager import ConnectorManager
 from .integration_dialog import AddIntegrationDialog, add_integration_flow, edit_integration_flow
 from ..widgets import Badge, Card, Chips, IconButton, PageHeader, label, scrolled
+
+
+CATEGORY_ICONS = {
+    "All": "grid", "APIs": "link", "Databases": "database", "Mobile Money": "card",
+    "Online Banking": "shield", "AI": "bot", "Messaging": "mail", "Custom": "gear",
+    "Other": "dots",
+}
 
 
 class IntegrationCard(Card):
@@ -59,19 +68,43 @@ class MarketplacePage(QWidget):
         self.add_button = IconButton("plus", "Add", "primary", 14); self.add_menu = QMenu(self)
         self.add_menu.addAction("Add MCP server", lambda: add_integration_flow(self, self.hub, "MCP server"))
         self.add_menu.addAction("Add custom integration", self._add_integration)
-        self.add_menu.addAction("Local plugin packages…", self._open_packages)
         self.add_button.clicked.connect(lambda: self.add_menu.exec(self.add_button.mapToGlobal(self.add_button.rect().bottomLeft())))
         head.add_action(self.add_button); col.addWidget(head)
         bar = QHBoxLayout(); self.filter_bar = bar; bar.setSpacing(12)
         self.search = QLineEdit(placeholderText="Search integrations…"); self.search.setMinimumWidth(180); self.search.setMaximumWidth(300); self.search.textChanged.connect(self._apply); bar.addWidget(self.search)
-        self.chips = Chips(["All"] + [c for c in CATEGORIES if c != "Core"] + ["Other"], "All")
+        groups = [c for c in dict.fromkeys(t.category for t in INTEGRATION_TYPES.values())
+                  if c != "Online apps"]
+        chips = [(name, CATEGORY_ICONS.get(name, "tag")) for name in ["All", *groups, "Other"]]
+        self.chips = Chips(chips, "All")
         self.chips.changed.connect(lambda _: self._apply())
         self.chip_scroll = QScrollArea(); self.chip_scroll.setWidgetResizable(False); self.chip_scroll.setFrameShape(QFrame.Shape.NoFrame); self.chip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded); self.chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.chips.setFixedSize(self.chips.sizeHint()); self.chip_scroll.setWidget(self.chips); self.chip_scroll.setFixedHeight(self.chips.sizeHint().height()+4); bar.addWidget(self.chip_scroll, 1); bar.addStretch(); col.addLayout(bar)
         self.grid = QGridLayout(); self.grid.setSpacing(16); col.addLayout(self.grid); col.addStretch()
         self.cards = [IntegrationCard(i) for i in CATALOG.values() if not i.core and not i.dynamic]
         self.custom_cards = self._dynamic_cards()
         self._visible = self.cards + self.custom_cards; self._cols = 3; self._layout()
-        root = QVBoxLayout(self); root.setContentsMargins(0,0,0,0); root.addWidget(scrolled(inner))
+        # One page, two views: the apps themselves, and the governed connectors that
+        # the operations layer may use.
+        self.ops_hub = get_ops_hub()
+        self.apps_view = scrolled(inner)
+        self.connector_manager = ConnectorManager(self.ops_hub)
+        self.connector_view = QWidget()
+        connector_layout = QVBoxLayout(self.connector_view)
+        connector_layout.setContentsMargins(32, 20, 32, 24)
+        PageMargins(self, connector_layout)
+        connector_layout.addWidget(self.connector_manager, 1)
+        self.mode_switch = Chips(["Apps", "Connectors"], "Apps")
+        self.mode_switch.changed.connect(self._switch_view)
+        switch_row = QWidget()
+        switch_layout = QHBoxLayout(switch_row)
+        switch_layout.setContentsMargins(32, 16, 32, 0)
+        switch_layout.addWidget(self.mode_switch)
+        switch_layout.addStretch()
+        self.view_stack = QStackedWidget()
+        for view in (self.apps_view, self.connector_view):
+            self.view_stack.addWidget(view)
+        root = QVBoxLayout(self); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
+        root.addWidget(switch_row)
+        root.addWidget(self.view_stack, 1)
         self.hub.changed.connect(self._rebuild_custom)
     def _custom_card(self, record):
         it = custom_as_integration(record)
@@ -91,12 +124,17 @@ class MarketplacePage(QWidget):
         for card in self.custom_cards:
             card.setParent(None); card.deleteLater()
         self.custom_cards = self._dynamic_cards()
+        # A new or changed integration becomes a governed connector right away;
+        # it starts read-only until a write permission is granted here.
+        self.ops_hub.sync(announce=False)
+        self.connector_manager.reload()
         self._apply()
-    def _open_packages(self):
-        from .plugin_manager import PluginManagerPage
-        dialog = QDialog(self); dialog.setWindowTitle("Local plugin packages"); dialog.resize(780, 640)
-        layout = QVBoxLayout(dialog); layout.setContentsMargins(0, 0, 0, 0); layout.addWidget(PluginManagerPage())
-        dialog.exec()
+    def _switch_view(self, name: str):
+        self.view_stack.setCurrentWidget(self.apps_view if name == "Apps" else self.connector_view)
+        if name == "Connectors":
+            self.ops_hub.sync(announce=False)
+            self.connector_manager.reload()
+
     def _add_integration(self): add_integration_flow(self, self.hub)
     def _manage_custom(self, item): edit_integration_flow(self, self.hub, item.key)
     def _apply(self):

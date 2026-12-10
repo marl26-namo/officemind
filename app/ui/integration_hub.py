@@ -1,29 +1,40 @@
-"""One shared place for plugins and custom integrations.
+"""One shared place for online apps and custom integrations.
 
-The Plugins page, the Integrations page and the workflow builder all talk to
-this hub, so adding something in one place shows up in the others straight
-away and every installed plugin / custom integration is a workflow node.
+The Integrations page and the workflow builder both talk to this hub, so adding
+something in one place shows up in the other straight away and every added app /
+custom integration is a workflow node. Its settings live, encrypted, in the
+workspace folder (``integrations/``) so a backup carries them, database
+connections included.
 """
 from __future__ import annotations
 
-from pathlib import Path
+from PySide6.QtCore import QObject, Signal
 
-from PySide6.QtCore import QObject, QStandardPaths, Signal
-
-from ..services.integrations import InstalledPlugins, IntegrationStore, sync_catalog
+from ..services.integrations import (
+    InstalledPlugins, IntegrationStore, WorkspaceJson, sync_catalog,
+)
+from ..services.workspace import Workspace
 from .icons import clear_node_icon_cache
 
 
 class IntegrationHub(QObject):
     changed = Signal()
 
-    def __init__(self, root: Path):
+    def __init__(self, workspace: Workspace | None = None):
         super().__init__()
-        root = Path(root)
-        root.mkdir(parents=True, exist_ok=True)
-        self.store = IntegrationStore(root / "custom_integrations.json")
-        self.plugins = InstalledPlugins(root / "installed_plugins.json")
+        self.use_workspace(workspace, announce=False)
+
+    def use_workspace(self, workspace: Workspace | None, announce: bool = True) -> None:
+        self.workspace = workspace
+        if workspace is None:                 # nothing is persisted without a workspace
+            self.store = IntegrationStore(_MemoryJson())
+            self.plugins = InstalledPlugins(_MemoryJson())
+        else:
+            self.store = IntegrationStore(WorkspaceJson(workspace, "integrations/custom.json"))
+            self.plugins = InstalledPlugins(WorkspaceJson(workspace, "integrations/apps.json"))
         self._publish()
+        if announce:
+            self.changed.emit()
 
     def _publish(self) -> None:
         sync_catalog(self.store.items(), self.plugins.keys())
@@ -51,7 +62,7 @@ class IntegrationHub(QObject):
         self.store.remove(integration_id)
         self._changed()
 
-    # online plugins
+    # online apps
     def is_installed(self, key: str) -> bool:
         return self.plugins.is_installed(key)
 
@@ -60,13 +71,32 @@ class IntegrationHub(QObject):
         self._changed()
 
 
+class _MemoryJson:
+    """Keeps data in memory only; used before a workspace is open."""
+
+    def __init__(self):
+        self.path = None
+        self._data = None
+
+    def read(self, default):
+        return default if self._data is None else self._data
+
+    def write(self, data) -> None:
+        self._data = data
+
+
 _hub: IntegrationHub | None = None
 
 
 def get_hub() -> IntegrationHub:
     global _hub
     if _hub is None:
-        root = Path(QStandardPaths.writableLocation(
-            QStandardPaths.StandardLocation.AppDataLocation))
-        _hub = IntegrationHub(root)
+        _hub = IntegrationHub()
     return _hub
+
+
+def bind_workspace(workspace: Workspace | None) -> IntegrationHub:
+    """Make the shared hub read and write the integrations of ``workspace``."""
+    hub = get_hub()
+    hub.use_workspace(workspace)
+    return hub

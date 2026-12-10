@@ -29,7 +29,7 @@ class ChannelsDialogTests(unittest.TestCase):
         self.assertEqual(self.dialog.tabs.count(), 3)
         self.assertEqual(
             [self.dialog.tabs.tabText(i) for i in range(self.dialog.tabs.count())],
-            ["1. Email out", "2. Email in", "3. WhatsApp"],
+            ["1. Email out", "2. Email in", "3. Messaging"],
         )
 
     def test_settings_from_each_tab_are_saved(self):

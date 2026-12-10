@@ -209,6 +209,12 @@ class LogsPage(QWidget):
     def _show(self, r: int):
         if r < 0:
             return
+        if r >= len(EXECUTIONS):          # fresh project: nothing has run yet
+            self.d_title.setText("No executions yet")
+            self.d_meta.setText("Runs appear here after a workflow has been executed.")
+            self.d_badge.setVisible(False)
+            return
+        self.d_badge.setVisible(True)
         rid, wf, _t, status, started, dur, n = EXECUTIONS[r]
         text, tone = TONES[status]
         self.d_title.setText(wf)

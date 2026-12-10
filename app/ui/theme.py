@@ -1,26 +1,14 @@
-"""Design tokens (dark + light), theme manager and the global Qt stylesheet."""
+"""Design tokens, theme manager and the global Qt stylesheet."""
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPixmap
 
 from .scale import clamp_scale, scale_font_sizes, scale_px, window_factor
 
 _UI_ASSETS = Path(__file__).resolve().parents[2] / "assets" / "ui"
 
-DARK = {
-    "bg": "#0e0e11", "sidebar": "#131317", "surface": "#18181d",
-    "surface2": "#202026", "surface3": "#2b2b33",
-    "border": "#2a2a32", "border_strong": "#3b3b45",
-    "text": "#f3f3f6", "text2": "#a9a9b5", "text3": "#72727e",
-    "accent": "#ff6d5a", "accent_hover": "#ff8576", "accent_soft": "#34211f",
-    "ok": "#34d399", "warn": "#fbbf24", "err": "#f87171",
-    "info": "#60a5fa", "violet": "#a78bfa",
-    "canvas": "#121215", "grid": "#2a2a31", "node": "#25252b",
-    "port": "#8e8e9a", "edge": "#6d6d7a",
-}
-
-LIGHT = {
+DEFAULT = {
     "bg": "#f4f4f7", "sidebar": "#ffffff", "surface": "#ffffff",
     "surface2": "#f3f3f6", "surface3": "#e6e6ec",
     "border": "#e3e3e9", "border_strong": "#cdcdd6",
@@ -32,16 +20,16 @@ LIGHT = {
     "port": "#8a8a96", "edge": "#9d9daa",
 }
 
-
 class ThemeManager(QObject):
     changed = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self.name = "dark"
-        self.t = DARK
+        self.t = dict(DEFAULT)
         self.text_pref = 1.0        # the user's "Text size" choice
         self.window_scale = 1.0     # shrinks / grows text with the window width
+        self.branding = None        # an app.services.branding.Branding, when a project has one
+        self.logo = None            # QPixmap of the organisation logo, when one is set
 
     @property
     def font_scale(self) -> float:
@@ -56,7 +44,7 @@ class ThemeManager(QObject):
         if abs(pref - self.text_pref) < 0.001:
             return
         self.text_pref = pref
-        self.changed.emit(self.name)
+        self.changed.emit("dark")
 
     def set_window_width(self, width: int):
         """Called on window resize; only re-styles when a breakpoint is crossed."""
@@ -64,17 +52,28 @@ class ThemeManager(QObject):
         if abs(factor - self.window_scale) < 0.001:
             return
         self.window_scale = factor
-        self.changed.emit(self.name)
+        self.changed.emit("dark")
 
-    def set_theme(self, name: str):
-        if name == self.name:
-            return
-        self.name = name
-        self.t = DARK if name == "dark" else LIGHT
-        self.changed.emit(name)
+    # -- organisation branding ---------------------------------------------
+    def _apply_colors(self) -> None:
+        base = dict(DEFAULT)
+        if self.branding is not None:
+            overrides = self.branding.clean_colors()
+            for key, value in overrides.items():
+                if key in base:
+                    base[key] = value
+        self.t = base
 
-    def toggle(self):
-        self.set_theme("light" if self.name == "dark" else "dark")
+    def set_branding(self, branding) -> None:
+        """Apply an organisation's name, logo and colours everywhere."""
+        self.branding = branding
+        self._apply_colors()
+        self.logo = None
+        if branding is not None and branding.logo:
+            pixmap = QPixmap()
+            if pixmap.loadFromData(branding.logo):
+                self.logo = pixmap
+        self.changed.emit("dark")
 
     def __getitem__(self, key: str) -> str:
         return self.t[key]
@@ -174,6 +173,11 @@ QPushButton[variant="ghost"]:hover {{ background: {t['surface2']}; color: {t['te
 QPushButton[variant="icon"] {{ background: transparent; border: none; padding: 0px; border-radius: 9px; }}
 QPushButton[variant="icon"]:hover {{ background: {t['surface2']}; }}
 QPushButton[variant="icon"]:checked {{ background: {t['accent_soft']}; }}
+QPushButton#EdgeToggle {{
+    background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 13px;
+    padding: 0px;
+}}
+QPushButton#EdgeToggle:hover {{ background: {t['accent_soft']}; border-color: {t['accent']}; }}
 QPushButton[variant="chip"] {{
     background: transparent; border: 1px solid {t['border']}; border-radius: 15px;
     padding: 5px 13px; color: {t['text2']}; font-weight: 500;
