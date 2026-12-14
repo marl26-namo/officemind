@@ -65,17 +65,36 @@ class Scheduler(QObject):
         self.interval_ms = interval_ms
         self._worker: SchedulerWorker | None = None
         self._answers = None            # the page that the email buttons open
+        self.service = None             # set when the OfficeMind Service is running
 
     def start(self) -> None:
         if self.workspace is None:
             return
         if self._worker is not None and self._worker.isRunning():
             return
+        service = self._running_service()
+        if service is not None:
+            # The service is the one writer: the window must not run a second engine.
+            self.service = service
+            self.ticked.emit({"ran": [], "notes": [
+                f"OfficeMind Service is running (port {service.port}). It runs the flows "
+                "and the approvals, so this window does not repeat that work."],
+                "errors": []})
+            return
         self._worker = SchedulerWorker(self.workspace, agent_runner=self._agent_runner,
                                        interval_ms=self.interval_ms, parent=self)
         self._worker.done.connect(self.ticked)
         self._worker.start()
         self._start_answers()
+
+    def _running_service(self):
+        """The service of this project, or None when this window must do the work."""
+        try:
+            from ..services.service_api import running_service
+
+            return running_service(self.workspace)
+        except Exception:                 # noqa: BLE001 - the window still works alone
+            return None
 
     def _start_answers(self) -> None:
         """Serve the page the email buttons open, so a click writes to the database."""
@@ -97,6 +116,7 @@ class Scheduler(QObject):
                             agent_runner=self._agent_runner)
         try:
             runner.notify_decisions(result)
+            runner.notify_next_approver(result)
             runner.resume_decided(result)
         except Exception as exc:              # noqa: BLE001 - shown as a note
             result["errors"].append(str(exc))

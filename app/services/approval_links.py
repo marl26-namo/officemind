@@ -84,36 +84,53 @@ def buttons(workspace, base: str, approval_id: str, email: str = "") -> list[tup
 
 
 # -------------------------------------------------------------- the answer
-def answer_click(workspace, path: str, query: dict) -> tuple[int, dict]:
-    """Answer one click: write the decision to the table. ``(code, page data)``."""
+def check_link(workspace, path: str, query: dict) -> dict:
+    """Read one answer link. No decision is made here, so a mail scanner is harmless."""
     decision = str(path or "").strip("/").lower()
     if decision not in DECISIONS:
-        return 404, {"title": "Page not found",
-                     "message": "Use the Approve or Reject button in the approval email."}
+        return {"code": 404, "ok": False, "title": "Page not found",
+                "message": "Use the Approve or Reject button in the approval email."}
     approval_id = str((query.get("id") or [""])[0]).strip()
     sign = str((query.get("t") or [""])[0]).strip()
     email = str((query.get("e") or [""])[0]).strip()
     wanted = token(workspace, approval_id, decision, email)
     if not approval_id or not wanted or not hmac.compare_digest(sign, wanted):
-        return 403, {"title": "This link is not valid",
-                     "message": "Ask the workflow owner for a new approval email.",
-                     "saved": False}
+        return {"code": 403, "ok": False, "title": "This link is not valid",
+                "message": "Ask the workflow owner for a new approval email.",
+                "saved": False}
     from .approvals import PENDING, ApprovalStore
 
-    store = ApprovalStore(workspace)
-    record = store.store.get(approval_id)
+    record = ApprovalStore(workspace).store.get(approval_id)
     if record is None:
-        return 404, {"title": "Approval not found",
-                     "message": "This approval request is not in this project.",
-                     "saved": False}
+        return {"code": 404, "ok": False, "title": "Approval not found",
+                "message": "This approval request is not in this project.",
+                "saved": False}
     if record.get("status") != PENDING:
-        return 200, {"title": "Already answered",
-                     "message": f"This request is {record.get('status')} already.",
-                     "saved": False}
+        return {"code": 200, "ok": False, "title": "Already answered",
+                "message": f"This request is {record.get('status')} already.",
+                "saved": False}
+    title = str(record.get("title") or approval_id)
+    message = str(record.get("message") or "").strip()
+    return {"code": 200, "ok": True, "decision": decision, "id": approval_id,
+            "email": email, "title": "Confirm your answer",
+            "message": (f"{title}\n\n{message}" if message else title)
+                       + f"\n\nYour answer will be {decision}.",
+            "saved": False}
+
+
+def answer_click(workspace, path: str, query: dict) -> tuple[int, dict]:
+    """Answer one press of the confirm button: write the decision. ``(code, page data)``."""
+    found = check_link(workspace, path, query)
+    if not found.get("ok"):
+        return found.get("code", 400), found
+    from .approvals import ApprovalStore
+
+    decision, approval_id, email = found["decision"], found["id"], found["email"]
+    store = ApprovalStore(workspace)
     try:
         store.decide(approval_id, "", decision == "approve",
                      comment="Answered with the button in the email",
-                     employee_email=email, any_pending=True)
+                     employee_email=email)
     except (KeyError, ValueError) as exc:
         return 409, {"title": "The answer was not saved", "message": str(exc),
                      "saved": False}
@@ -125,9 +142,22 @@ def answer_click(workspace, path: str, query: dict) -> tuple[int, dict]:
     return 200, {"title": "Thank you", "message": message, "saved": True}
 
 
+def _confirm_form(action: str, decision: str) -> str:
+    """The one button that makes the answer real. Only a POST decides."""
+    label = "Yes, approve" if decision == "approve" else "Yes, reject"
+    colour = "#1a7f4b" if decision == "approve" else "#b3382f"
+    return (
+        f"<form method='post' action='{html.escape(action, quote=True)}' style='margin-top:18px'>"
+        "<input type='hidden' name='confirm' value='yes'>"
+        f"<button type='submit' style='background:{colour};color:#ffffff;border:0;"
+        "border-radius:8px;padding:12px 22px;font-size:15px'>"
+        f"{label}</button></form>")
+
+
 def _page(data: dict) -> bytes:
     title = html.escape(str(data.get("title") or "OfficeMind"))
     message = html.escape(str(data.get("message") or ""))
+    form = str(data.get("form") or "")
     body = (
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -137,7 +167,8 @@ def _page(data: dict) -> bytes:
         "<div style=\"background:#ffffff;border-radius:12px;padding:28px 32px;"
         "max-width:440px;box-shadow:0 8px 24px rgba(0,0,0,.08)\">"
         f"<h2 style='margin:0 0 10px;color:#1f2430'>{title}</h2>"
-        f"<p style='margin:0;color:#3d4351;line-height:1.5'>{message}</p>"
+        f"<p style='margin:0;color:#3d4351;line-height:1.5;white-space:pre-wrap'>{message}</p>"
+        f"{form}"
         "<p style='margin:18px 0 0;color:#8a8f9c;font-size:12px'>OfficeMind</p>"
         "</div></body></html>")
     return body.encode("utf-8")
@@ -184,10 +215,7 @@ class AnswerServer:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):                      # noqa: N802 - the name is fixed
-                parsed = urllib.parse.urlsplit(self.path)
-                query = urllib.parse.parse_qs(parsed.query)
-                code, data = answer_click(owner.workspace, parsed.path, query)
+            def _send(self, code: int, data: dict) -> None:
                 body = _page(data)
                 self.send_response(code)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -199,6 +227,30 @@ class AnswerServer:
                         owner.on_answer()
                     except Exception:          # noqa: BLE001 - the page still shows
                         pass
+
+            def do_GET(self):                      # noqa: N802 - the name is fixed
+                # A link scanner opens this page. Show the request; do not answer it.
+                parsed = urllib.parse.urlsplit(self.path)
+                found = check_link(owner.workspace, parsed.path,
+                                   urllib.parse.parse_qs(parsed.query))
+                if found.get("ok"):
+                    found = {**found, "form": _confirm_form(self.path, found["decision"])}
+                self._send(found.get("code", 200), found)
+
+            def do_POST(self):                     # noqa: N802 - the name is fixed
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length).decode("utf-8", errors="replace") if length else ""
+                form = urllib.parse.parse_qs(raw)
+                if (form.get("confirm") or [""])[0] != "yes":
+                    self._send(400, {"title": "Please press the button",
+                                     "message": "Open the link again and press the button "
+                                                "to record your answer.",
+                                     "saved": False})
+                    return
+                parsed = urllib.parse.urlsplit(self.path)
+                code, data = answer_click(owner.workspace, parsed.path,
+                                          urllib.parse.parse_qs(parsed.query))
+                self._send(code, data)
 
             def log_message(self, *_args):
                 pass                            # no console noise for every click
@@ -223,4 +275,4 @@ def answer_for_workspace(workspace) -> str:
 
 
 __all__ = ["DEFAULT_ANSWER_URL", "AnswerServer", "answer_click", "answer_for_workspace",
-           "answer_url", "buttons", "link", "token"]
+           "answer_url", "buttons", "check_link", "link", "token"]

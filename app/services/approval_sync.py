@@ -136,7 +136,7 @@ def sync(workspace, base: str, log: ApprovalLog | None = None) -> dict:
     log = log or ApprovalLog(workspace)
     schema = approval_schema.load(workspace)
     report = {"pushed": 0, "pulled": 0, "votes": 0, "logged": log.count(),
-              "table": schema["name"], "checked": False}
+              "table": schema["name"], "checked": False, "warnings": []}
     try:
         answer = approval_schema.check(workspace, base, schema)
         report["checked"] = bool(answer.get("exists"))
@@ -147,22 +147,22 @@ def sync(workspace, base: str, log: ApprovalLog | None = None) -> dict:
         return report
     try:
         report["pushed"] = push_pending(workspace, base, schema)
-    except Exception:
-        report["pushed"] = 0
+    except Exception as exc:                  # noqa: BLE001 - shown on the page
+        report["warnings"].append(f"The waiting approvals were not sent: {exc}")
     try:
         for row in pull_rows(workspace, base, schema=schema):
             data = row.get("data") or {}
             if isinstance(data, dict):
                 log.upsert(data, source="online", online_row=int(row.get("row_id") or 0))
                 report["pulled"] += 1
-    except Exception:
-        report["pulled"] = 0
+    except Exception as exc:                  # noqa: BLE001 - shown on the page
+        report["warnings"].append(f"The online rows were not read: {exc}")
     try:
         from .approvals import ApprovalStore
 
         report["votes"] = len(approval_online.pull(ApprovalStore(workspace)))
-    except Exception:
-        report["votes"] = 0
+    except Exception as exc:                  # noqa: BLE001 - shown on the page
+        report["warnings"].append(f"The online answers were not read: {exc}")
     report["logged"] = log.count()
     return report
 

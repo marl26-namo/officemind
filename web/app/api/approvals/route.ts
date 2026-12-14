@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { authorised, db, hash } from "@/lib/db";
 import { approvals, approvers } from "@/lib/schema";
 import { writeVote } from "@/lib/tables";
@@ -15,14 +15,20 @@ export async function POST(req: Request) {
   const base = (process.env.APP_URL || new URL(req.url).origin).replace(/\/$/, "");
   const row = {
     id: String(b.id), title: String(b.title ?? "Approval"), message: String(b.message ?? ""),
-    tableName: String(b.table ?? ""), due: b.due ? new Date(b.due) : null,
+    tableName: String(b.table ?? ""), mode: String(b.mode ?? ""),
+    due: b.due ? new Date(b.due) : null,
   };
   const links: Record<string, string> = {};
   await db().transaction(async (tx) => {
     await tx.insert(approvals).values(row).onConflictDoNothing();
     for (const email of b.emails.map(String)) {
       const token = randomBytes(24).toString("base64url");
-      await tx.insert(approvers).values({ tokenHash: hash(token), approvalId: row.id, email });
+      // A retry for the same person replaces the old token instead of making a second one.
+      await tx.insert(approvers).values({ tokenHash: hash(token), approvalId: row.id, email })
+        .onConflictDoUpdate({
+          target: [approvers.approvalId, approvers.email],
+          set: { tokenHash: sql`excluded.token_hash` },
+        });
       links[email] = `${base}/a/${token}`;
     }
   });

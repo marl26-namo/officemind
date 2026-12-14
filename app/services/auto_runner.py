@@ -159,6 +159,11 @@ class AutoRunner:
         except Exception as exc:              # noqa: BLE001
             result["errors"].append(f"Decision email: {exc}")
         try:
+            # In order: the person before answered, so the next person gets the email.
+            self.notify_next_approver(result)
+        except Exception as exc:              # noqa: BLE001
+            result["errors"].append(f"Next approver: {exc}")
+        try:
             # A decision (by reply, by the inbox or by the timeout) sends the work on
             # to the next step, for example the email to the director.
             self.resume_decided(result)
@@ -276,7 +281,7 @@ class AutoRunner:
             return []
         done = []
         for record in self.approvals.store.list():
-            if record.get("status") not in (APPROVED, REJECTED):
+            if record.get("status") not in (APPROVED, REJECTED, "expired"):
                 continue
             if record.get("decision_sent"):
                 continue
@@ -292,28 +297,50 @@ class AutoRunner:
         return done
 
     def resume_decided(self, result: dict | None = None) -> list[dict]:
-        """Continue the workflows whose approval is now approved or rejected."""
+        """Continue each decided workflow once: claim the record, then run it.
+
+        The claim is written under the record lock before the run starts, so the
+        scheduler tick and the answer page cannot both continue the same workflow.
+        A run that fails is marked ``failed`` and is not tried again on every tick.
+        """
         result = result if result is not None else {"notes": []}
         if self.approvals is None or self.runs is None or self.workspace is None:
             return []
         done = []
-        for record in self.approvals.store.list():
-            if record.get("status") not in (APPROVED, REJECTED) or record.get("resumed"):
+        for listed in self.approvals.store.list():
+            if listed.get("status") not in (APPROVED, REJECTED, "expired"):
                 continue
-            if not (record.get("flow_id") and record.get("node_id")):
+            if listed.get("resumed"):
                 continue
-            flow = self._flow_by_id(record["flow_id"])
-            if flow is None or not any(n.get("id") == record["node_id"]
+            if not (listed.get("flow_id") and listed.get("node_id")):
+                continue
+            flow = self._flow_by_id(listed["flow_id"])
+            if flow is None or not any(n.get("id") == listed["node_id"]
                                        for n in flow.get("nodes") or []):
                 continue
-            initial = dict(record.get("context") or {})
-            initial["approval"] = record
-            initial["approval_id"] = record["id"]
-            approved = record["status"] == APPROVED
-            outcome = self._execute(flow, mode="approval", initial=initial,
-                                    start=record["node_id"], start_port=0 if approved else 1)
-            record["resumed"] = datetime.now().isoformat(timespec="seconds")
-            self.approvals.save(record)
+            claimed = self._claim(listed["id"])
+            if claimed is None:
+                continue                  # another thread took it first
+            if claimed["status"] == "expired":
+                with self.approvals.store.lock(claimed["id"]):
+                    record = self.approvals.store.get(claimed["id"]) or claimed
+                    record["resumed"] = "expired"
+                    self.approvals.save(record)
+                done.append(record)
+                result["notes"].append(
+                    f"Approval {claimed['id']} expired: the workflow was not continued.")
+                continue
+            initial = dict(claimed.get("context") or {})
+            initial["approval"] = claimed
+            initial["approval_id"] = claimed["id"]
+            approved = claimed["status"] == APPROVED
+            try:
+                outcome = self._execute(flow, mode="approval", initial=initial,
+                                        start=claimed["node_id"],
+                                        start_port=0 if approved else 1)
+            except Exception as exc:          # noqa: BLE001 - marked on the record
+                outcome = {"status": "error", "steps": [], "error": str(exc)}
+            record = self._finish_claim(claimed["id"], outcome)
             done.append(record)
             written = self.approvals.table_note()
             result["notes"].append(
@@ -324,6 +351,87 @@ class AutoRunner:
                 result["errors"].append(
                     f"After approval {record['id']}: {outcome.get('error', '')}")
         return done
+
+    def notify_next_approver(self, result: dict | None = None) -> list[dict]:
+        """In order: email the next approver once the person before has answered."""
+        result = result if result is not None else {"notes": [], "errors": []}
+        if (self.approvals is None or self.workspace is None or self.mail is None
+                or not getattr(self.mail, "can_send_email", False)):
+            return []
+        from . import approval_links, approval_online
+        from .node_config import APPROVAL_MODES
+
+        base = approval_links.answer_for_workspace(self.workspace)
+        sent = []
+        for record in self.approvals.pending():
+            if record.get("mode") != APPROVAL_MODES[2]:
+                continue
+            waiting = [s for s in record.get("steps") or [] if s.get("status") == "pending"]
+            if not waiting:
+                continue
+            step = waiting[0]
+            email = str(step.get("email") or "").strip().lower()
+            told = {str(e).strip().lower() for e in record.get("notified") or []}
+            if not email or email in told:
+                continue
+            pairs: list[tuple[str, str]] = []
+            try:
+                if record.get("online"):
+                    links = approval_online.register(self.workspace, record["online"],
+                                                     record, [email])
+                    if links.get(email):
+                        pairs = [("Review and answer", links[email])]
+                elif base:
+                    pairs = approval_links.buttons(self.workspace, base, record["id"], email)
+            except Exception as exc:          # noqa: BLE001 - shown in the tick
+                result["errors"].append(f"Next approver {email}: {exc}")
+                continue
+            code = record["id"]
+            text = (f"Please review and approve.\n\nApproval {code} for "
+                    f"{record.get('flow') or 'a workflow'}.\n"
+                    f"{record.get('message') or ''}\n\nYou are the next approver.")
+            if pairs:
+                text += "\n\n" + "\n".join(f"{label}: {address}" for label, address in pairs)
+            else:
+                text += f"\n\nReply APPROVE {code} or REJECT {code} <reason>."
+            try:
+                if self.mail_send is not None:
+                    self.mail_send(self.mail, email, f"Approval needed: {code}", text, [])
+                else:
+                    from ..agents import channels
+                    channels.send_email_smtp(self.mail, email, f"Approval needed: {code}",
+                                             text, [])
+            except Exception as exc:          # noqa: BLE001 - shown in the tick
+                result["errors"].append(f"Next approver {email}: {exc}")
+                continue
+            record["notified"] = sorted(told | {email})
+            sent.append(self.approvals.save(record))
+            result["notes"].append(
+                f"Approval {code}: the next approver, {email}, was emailed.")
+        return sent
+
+    def _claim(self, approval_id: str) -> dict | None:
+        """Take one decided request, so only one thread continues its workflow."""
+        with self.approvals.store.lock(approval_id):
+            record = self.approvals.store.get(approval_id)
+            if not isinstance(record, dict) or record.get("resumed"):
+                return None
+            if record.get("status") not in (APPROVED, REJECTED, "expired"):
+                return None
+            record["resumed"] = "claiming"
+            return self.approvals.save(record)
+
+    def _finish_claim(self, approval_id: str, outcome: dict) -> dict:
+        """Mark the claimed request done, or failed, after the run."""
+        with self.approvals.store.lock(approval_id):
+            record = self.approvals.store.get(approval_id) or {}
+            if outcome.get("status") == "error":
+                record["resumed"] = "failed"
+                record["resume_error"] = str(outcome.get("error") or "")[:500]
+            else:
+                record["resumed"] = datetime.now().isoformat(timespec="seconds")
+                record.pop("resume_error", None)
+            return self.approvals.save(record)
 
     # -- approvals answered by email or WhatsApp -------------------------
     def check_approval_replies(self, result: dict | None = None) -> list[dict]:

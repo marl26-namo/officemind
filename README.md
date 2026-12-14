@@ -193,7 +193,8 @@ workstation) with the admin UI in `app/ui/pages/agents.py`.
   on Vercel with a Postgres database. The workflow admin defines the approval
   table here (name and columns), pushes it to the web API once, and the app then
   only checks that online table. When an approval email goes out, the approver
-  clicks the link, and the online table gets the answer. The **Approvals** page
+  opens the link, presses the confirm button, and the online table gets the answer.
+  A link scanner that only opens the page changes nothing. The **Approvals** page
   has an **Online database** card with **Push table**, **Check online** and
   **Sync online**; `app/services/approval_sync.py` keeps a local copy in
   `settings/approvals_offline.sqlite`. See `docs/approvals-online.md`.

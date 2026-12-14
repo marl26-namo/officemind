@@ -517,10 +517,23 @@ class MainWindow(QMainWindow):
         self.go("builder")
 
     @staticmethod
+    def _running_service(workspace):
+        """The OfficeMind Service of this project, or None when it is not running."""
+        try:
+            from ..services.service_api import running_service
+
+            return running_service(workspace)
+        except Exception:                 # noqa: BLE001 - the window still works alone
+            return None
+
+    @staticmethod
     def _start_execution_manager(workspace):
         """Start the queue, or return None when the workspace cannot hold it."""
         if workspace is None:
             return None
+        if MainWindow._running_service(workspace) is not None:
+            return None                   # the service owns the queue: one writer
+
         try:
             from ..automation.platform import Environment
             from ..automation.runtime import ExecutionManager
@@ -534,6 +547,9 @@ class MainWindow(QMainWindow):
         """Start the trigger listeners beside the editor, or return None."""
         if workspace is None:
             return None
+        if MainWindow._running_service(workspace) is not None:
+            return None                   # the service listens: do not answer twice
+
         try:
             from ..automation.listeners import AutomationService
             return AutomationService(workspace, manager).start()

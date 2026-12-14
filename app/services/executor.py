@@ -408,6 +408,10 @@ class Executor:
             run_id=self.run_id, node_id=node["id"], config=cfg,
             context={**ctx, "created_documents": list(self.created_documents)},
             owner_lookup=self._owner_person)
+        if not record.get("steps"):
+            # Never pass an approval with nobody to answer it.
+            raise ValueError("This approval step has no approver. Choose at least one "
+                             "approver, then run again.")
         step["context"] = {**ctx, "approval": record, "approval_id": record["id"]}
         step["status"], step["note"] = "waiting", f"Waiting for approval {record['id']}"
         note = self._notify_approval(record, cfg)
@@ -438,6 +442,14 @@ class Executor:
         body = "\n".join(lines)
         recipients = self._approver_contacts(cfg)
         emails = [(name, email) for name, email, _phone in recipients if email]
+        if record.get("mode") == nc.APPROVAL_MODES[2]:
+            # In order: only the first waiting approver gets the email now.
+            waiting = [s for s in record.get("steps") or [] if s.get("status") == "pending"]
+            if waiting:
+                first = str(waiting[0].get("email") or "").strip().lower()
+                emails = [(n, e) for n, e in emails if e.strip().lower() == first]
+                if not emails and first:
+                    emails = [(str(waiting[0].get("employee") or first), first)]
         from ..agents import channels
         if via in ("In app", "Email"):
             if not emails:
@@ -487,6 +499,12 @@ class Executor:
                     continue
                 sent += 1
                 addresses.append(email)
+            if addresses:
+                # In order mode, this stops the next person getting the email twice.
+                record["notified"] = sorted(
+                    {str(e).strip().lower() for e in (record.get("notified") or [])}
+                    | {a.strip().lower() for a in addresses})
+                self.approvals.save(record)
             note = (f"Emailed {sent} approver(s): {', '.join(addresses)}" if sent
                     else "The approval email did not go out.")
             note += online_error

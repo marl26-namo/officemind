@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from ..data import sample
 from .approval_table import (
     ApprovalTableConfig, ApprovalTableError, decision_of_row, ensure_table,
-    fetch_rows, push as push_row,
+    fetch_decisions, push as push_row,
 )
 from .datastore import RecordStore, new_id, now_iso
 from .node_config import APPROVAL_MODES, manager_of, owner_of
@@ -35,7 +35,10 @@ def decision_email(record: dict) -> tuple[str, str, str]:
     ]
     if record.get("comment"):
         lines.append(f"Comment: {record['comment']}")
-    lines += ["", "The workflow goes on from here."]
+    if str(record.get("status") or "") == EXPIRED:
+        lines += ["", "No answer came in time, so the workflow did not continue."]
+    else:
+        lines += ["", "The workflow goes on from here."]
     return subject, "\n".join(lines), code
 
 
@@ -141,27 +144,41 @@ class ApprovalStore:
         if self.table is None or not self.table.enabled or not self.ensure_table():
             return []
         changed = []
-        for row in fetch_rows(self.table):
+        for row in fetch_decisions(self.table):
             decision = decision_of_row(row)
-            if decision["status"] not in (APPROVED, REJECTED):
+            if decision["status"] not in (APPROVED, REJECTED, EXPIRED):
                 continue
-            current = self.store.get(decision["id"])
-            if not isinstance(current, dict) or current.get("status") != PENDING:
-                continue
-            applied = self._apply_remote(current, decision["status"] == APPROVED,
-                                         decision["decided_by"], decision["comment"])
-            changed.append(self.save(applied))
+            with self.store.lock(decision["id"]):
+                current = self.store.get(decision["id"])
+                if not isinstance(current, dict) or current.get("status") != PENDING:
+                    continue
+                applied = self._apply_remote(current, decision["status"] == APPROVED,
+                                             decision["decided_by"], decision["comment"],
+                                             decision["status"])
+                if applied is not None:
+                    changed.append(self.save(applied))
         return changed
 
     def _apply_remote(self, record: dict, approve: bool, decided_by: str,
-                      comment: str) -> dict:
-        """Mark every waiting step with the answer that came from the table."""
-        for step in record.get("steps") or []:
-            if step.get("status") == PENDING:
-                step["status"] = APPROVED if approve else REJECTED
-                step["decided"] = now_iso()
-                step["comment"] = comment or step.get("comment", "")
-        record["status"] = APPROVED if approve else REJECTED
+                      comment: str, status: str = "") -> dict | None:
+        """Apply one answer from the shared table, following the approval mode.
+
+        Any one approver: the answer belongs to one step. All approvers and in
+        order: the row says the request itself is decided, so every waiting step
+        takes that answer. Nothing waiting means nothing to do. None.
+        """
+        pending = [s for s in record.get("steps") or [] if s.get("status") == PENDING]
+        if not pending:
+            return None
+        address = str(decided_by or "").strip().lower()
+        step = next((s for s in pending
+                     if str(s.get("email") or "").strip().lower() == address), None)
+        targets = [step or pending[0]] if record.get("mode") == APPROVAL_MODES[0] else pending
+        for target in targets:
+            target["status"] = APPROVED if approve else REJECTED
+            target["decided"] = now_iso()
+            target["comment"] = comment or target.get("comment", "")
+        record["status"] = (EXPIRED if status == EXPIRED else self._outcome(record))
         record["decided_by"] = decided_by or "the approvals table"
         record["decided_at"] = now_iso()
         record["comment"] = comment
@@ -184,7 +201,8 @@ class ApprovalStore:
             "id": new_id("ap"), "flow_id": flow_id, "flow": flow_name, "run_id": run_id,
             "node_id": node_id, "title": title or f"Approval for {flow_name}",
             "message": config.get("message", ""), "mode": mode, "notify_via": config.get("notify_via", "In app"),
-            "steps": steps, "status": PENDING if steps else APPROVED,
+            "steps": steps, "status": PENDING,
+            "problem": "" if steps else "no approvers",
             "due": (now + timedelta(hours=float(config.get("timeout_hours", 24)))).isoformat(timespec="seconds"),
             "on_timeout": config.get("on_timeout", "Reject"), "context": context or {},
             "escalated_to": "", "created": now.isoformat(timespec="seconds"),
@@ -211,41 +229,74 @@ class ApprovalStore:
     def decide(self, approval_id: str, employee_id: str, approve: bool, comment: str = "",
                employee_name: str = "", employee_email: str = "",
                any_pending: bool = False) -> dict:
-        record = self.store.get(approval_id)
-        if record is None:
-            raise KeyError(approval_id)
-        if record["status"] != PENDING:
-            raise ValueError("This request has already been decided.")
-        step = next((s for s in record["steps"] if s["employee_id"] == employee_id and s["status"] == PENDING),
-                    None)
-        if step is None and any_pending:
-            # Decided in the app by the owner: the first waiting step answers.
-            step = next((s for s in record["steps"] if s["status"] == PENDING), None)
-        if step is None and employee_name:
-            # A request made before the staff list was linked keeps an older employee id.
-            step = next((s for s in record["steps"] if s["status"] == PENDING
-                         and s.get("employee") == employee_name), None)
-        if step is None and employee_email:
-            # The answer came from the mailbox of the approver, so the address decides.
-            address = employee_email.strip().lower()
-            step = next((s for s in record["steps"] if s["status"] == PENDING
-                         and str(s.get("email") or "").strip().lower() == address), None)
-        if step is None and employee_id and record.get("escalated_to") == employee_id:
-            for s in record["steps"]:
-                if s["status"] == PENDING:
-                    s["status"], s["comment"], s["decided"] = (APPROVED if approve else REJECTED), comment, now_iso()
-            record["status"] = APPROVED if approve else REJECTED
-            record.update(                          decided_by=employee_email or employee_name or employee_id,
+        """Record one answer. The signed email decides which approver answers.
+
+        The record is read, changed and written under a per-record lock, so two
+        answers at the same time cannot overwrite each other.
+        """
+        with self.store.lock(approval_id):
+            record = self.store.get(approval_id)
+            if record is None:
+                raise KeyError(approval_id)
+            if record["status"] != PENDING:
+                raise ValueError("This request has already been decided.")
+            steps = self._steps_for(record, employee_id, employee_name,
+                                    employee_email, any_pending)
+            for step in steps:
+                step.update(status=APPROVED if approve else REJECTED,
+                            comment=comment, decided=now_iso())
+            record["status"] = self._outcome(record)
+            first = steps[0]
+            record.update(decided_by=(employee_email or employee_name
+                                      or first.get("email") or first.get("employee")
+                                      or employee_id),
                           decided_at=now_iso(), comment=comment)
             return self.save(record)
-        if step is None:
-            raise ValueError("This person is not an approver for the request.")
-        step.update(status=APPROVED if approve else REJECTED, comment=comment, decided=now_iso())
-        record["status"] = self._outcome(record)
-        record.update(decided_by=(employee_email or employee_name
-                                  or step.get("email") or step.get("employee") or employee_id),
-                      decided_at=now_iso(), comment=comment)
-        return self.save(record)
+
+    def _steps_for(self, record: dict, employee_id: str, employee_name: str,
+                   employee_email: str, any_pending: bool) -> list[dict]:
+        """The waiting steps this answer belongs to. Raises when it fits none.
+
+        The signed email address wins, because a link or a reply carries the address
+        and no employee id. An empty employee id must never match a blank step.
+        """
+        pending = [s for s in record.get("steps") or [] if s["status"] == PENDING]
+        if not pending:
+            raise ValueError("This request has no waiting approver.")
+        email = str(employee_email or "").strip().lower()
+        if email and str(record.get("escalated_email") or "").strip().lower() == email:
+            return pending                    # the manager answers for every waiting step
+        if email:
+            step = next((s for s in pending
+                         if str(s.get("email") or "").strip().lower() == email), None)
+            if step is None:
+                raise ValueError("This email address is not an approver for the request.")
+            return self._in_turn(record, pending, step)
+        if employee_id and record.get("escalated_to") == employee_id:
+            return pending
+        if employee_id:
+            step = next((s for s in pending if s.get("employee_id") == employee_id), None)
+            if step is None and employee_name:
+                step = next((s for s in pending if s.get("employee") == employee_name), None)
+            if step is None:
+                raise ValueError("This person is not an approver for the request.")
+            return self._in_turn(record, pending, step)
+        if any_pending:
+            # Decided in the app by the owner: the first waiting step answers.
+            return [pending[0]]
+        if employee_name:
+            step = next((s for s in pending if s.get("employee") == employee_name), None)
+            if step is None:
+                raise ValueError("This person is not an approver for the request.")
+            return self._in_turn(record, pending, step)
+        raise ValueError("Name the approver who answers this request.")
+
+    def _in_turn(self, record: dict, pending: list[dict], step: dict) -> list[dict]:
+        """In order mode, only the first waiting approver may answer."""
+        if record.get("mode") == APPROVAL_MODES[2] and step is not pending[0]:
+            raise ValueError("Another approver answers before this person."
+                             " Wait for the next approval email.")
+        return [step]
 
     @staticmethod
     def _outcome(record: dict) -> str:
@@ -262,27 +313,33 @@ class ApprovalStore:
         """Apply each overdue request's 'if nobody answers' choice."""
         now = now or datetime.now(timezone.utc)
         changed = []
-        for r in self.pending():
-            try:
-                due = datetime.fromisoformat(r["due"])
-            except (TypeError, ValueError):
-                continue                  # a damaged time must not stop the clock
-            due, moment = _pair(due, now)
-            if due > moment:
-                continue
-            rule = r.get("on_timeout", "Reject")
-            if rule == "Approve":
-                r["status"] = APPROVED
-            elif rule == "Escalate to manager" and not r.get("escalated_to"):
-                boss = next((manager_of(s["agent_id"]) for s in r["steps"] if manager_of(s["agent_id"])), {})
-                if boss:
-                    r["escalated_to"] = boss["id"]
-                    r["due"] = (_aware(now) + timedelta(hours=24)).isoformat(timespec="seconds")
+        for waiting in self.pending():
+            with self.store.lock(waiting["id"]):
+                r = self.store.get(waiting["id"])
+                if not isinstance(r, dict) or r.get("status") != PENDING:
+                    continue          # another thread answered it first
+                try:
+                    due = datetime.fromisoformat(r["due"])
+                except (TypeError, ValueError):
+                    continue              # a damaged time must not stop the clock
+                due, moment = _pair(due, now)
+                if due > moment:
+                    continue
+                rule = r.get("on_timeout", "Reject")
+                if rule == "Approve":
+                    r["status"] = APPROVED
+                elif rule == "Escalate to manager" and not r.get("escalated_to"):
+                    boss = next((manager_of(s["agent_id"]) for s in r["steps"]
+                                 if manager_of(s["agent_id"])), {})
+                    if boss:
+                        r["escalated_to"] = boss["id"]
+                        r["escalated_email"] = str(boss.get("email") or "").strip().lower()
+                        r["due"] = (_aware(now) + timedelta(hours=24)).isoformat(timespec="seconds")
+                    else:
+                        r["status"] = EXPIRED
                 else:
-                    r["status"] = EXPIRED
-            else:
-                r["status"] = REJECTED if rule == "Reject" else EXPIRED
-            r["decided_at"] = r.get("decided_at") or now_iso()
-            r["decided_by"] = r.get("decided_by") or "the clock (time ran out)"
-            changed.append(self.save(r))
+                    r["status"] = REJECTED if rule == "Reject" else EXPIRED
+                r["decided_at"] = r.get("decided_at") or now_iso()
+                r["decided_by"] = r.get("decided_by") or "the clock (time ran out)"
+                changed.append(self.save(r))
         return changed

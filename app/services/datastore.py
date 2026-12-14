@@ -16,12 +16,26 @@ from __future__ import annotations
 
 import copy
 import re
+import threading
 import uuid
 from datetime import datetime, timezone
 
 from .workspace import WorkspaceError
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+
+# One lock per record, shared by every store in the app. The HTTP answer page, the
+# scheduler thread and the window all change the same approval record.
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(key: str) -> threading.RLock:
+    with _LOCKS_GUARD:
+        found = _LOCKS.get(key)
+        if found is None:
+            found = _LOCKS[key] = threading.RLock()
+        return found
 
 
 def now_iso() -> str:
@@ -47,6 +61,11 @@ class RecordStore:
 
     def _relative(self, record_id: str) -> str:
         return f"{self.folder}/{self._check(record_id)}.json"
+
+    def lock(self, record_id: str) -> threading.RLock:
+        """The lock of one record, shared by every writer in the app."""
+        base = str(getattr(self.workspace, "path", "") or "") if self.workspace else "memory"
+        return _lock_for(f"{base}|{self.folder}|{self._check(record_id)}")
 
     # -- API
     def ids(self) -> list[str]:
@@ -75,20 +94,22 @@ class RecordStore:
     def put(self, record: dict) -> dict:
         record = copy.deepcopy(record)
         record.setdefault("id", new_id(self.folder[:3] or "rec"))
-        record.setdefault("created", now_iso())
-        record["modified"] = now_iso()
-        if self.workspace is None:
-            self._memory[self._check(record["id"])] = record
-        else:
-            self.workspace.write_json(self._relative(record["id"]), record)
-        return copy.deepcopy(record)
+        with self.lock(record["id"]):
+            record.setdefault("created", now_iso())
+            record["modified"] = now_iso()
+            if self.workspace is None:
+                self._memory[self._check(record["id"])] = record
+            else:
+                self.workspace.write_json(self._relative(record["id"]), record)
+            return copy.deepcopy(record)
 
     def update(self, record_id: str, **changes) -> dict:
-        record = self.get(record_id)
-        if record is None:
-            raise KeyError(record_id)
-        record.update(changes)
-        return self.put(record)
+        with self.lock(record_id):
+            record = self.get(record_id)
+            if record is None:
+                raise KeyError(record_id)
+            record.update(changes)
+            return self.put(record)
 
     def delete(self, record_id: str) -> None:
         if self.workspace is None:

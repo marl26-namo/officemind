@@ -228,7 +228,9 @@ class ApprovalsPage(QWidget):
             self.note.setText(
                 f"Sent {report.get('pushed', 0)} approval(s); read {report.get('pulled', 0)} "
                 f"online row(s) and {report.get('votes', 0)} new answer(s). "
-                f"The local log keeps {report.get('logged', 0)} approval(s).")
+                f"The local log keeps {report.get('logged', 0)} approval(s)."
+                + (" " + " ".join(report.get("warnings") or [])
+                   if report.get("warnings") else ""))
         self.note.setVisible(True)
         self.reload()
 

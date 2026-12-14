@@ -75,7 +75,8 @@ def register(workspace, base: str, record: dict, emails: list[str]) -> dict:
     return _call(workspace, base, "POST", {
         "id": record["id"], "title": record.get("title", ""),
         "message": record.get("message", ""), "due": record.get("due", ""),
-        "table": str((record.get("online_table") or "")), "emails": emails})["links"]
+        "table": str((record.get("online_table") or "")),
+        "mode": str(record.get("mode") or ""), "emails": emails})["links"]
 
 
 def close(workspace, record: dict) -> None:
@@ -102,14 +103,16 @@ def pull(approvals) -> list[dict]:
             if (not record or record["status"] != "pending"
                     or email in record.get("online_votes", [])):
                 continue
-            listed = any(s.get("email") == email for s in record["steps"])
+            listed = any(str(s.get("email") or "").strip().lower() == email
+                         for s in record["steps"])
+            if not listed:                # a vote from someone who is not an approver
+                continue
             try:
                 record = approvals.decide(
                     vote["id"], "-", vote["decision"] == "approve",
-                    comment=vote.get("comment", ""), employee_email=email,
-                    any_pending=not listed)
+                    comment=vote.get("comment", ""), employee_email=email)
             except (KeyError, ValueError):
-                continue
+                continue            # for example, not this approver's turn yet
             record.setdefault("online_votes", []).append(email)
             changed.append(approvals.save(record))
     return changed

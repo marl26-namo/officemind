@@ -4,9 +4,47 @@ This report states what is done, what was tested, and what is not done.
 
 ## Done in this build
 
-The newest work is sections 31, then 30, then 29, then 28, then 24, then 23, then 22,
-then 21, then 20, then 19, then 18, then 17, then 16, then 15, then 14, then 11 to 13,
-then 0.
+The newest work is sections 32, then 31, then 30, then 29, then 28, then 24, then 23,
+then 22, then 21, then 20, then 19, then 18, then 17, then 16, then 15, then 14,
+then 11 to 13, then 0.
+
+### 32. Safe answers: who may answer, when, and only once
+
+This section fixes the must-fix findings of the approvals review.
+
+- **A link scanner cannot decide.** `AnswerServer` shows the request and one
+  confirm button when a link is opened (`GET`). Only a press of that button
+  (`POST`) writes the answer. `check_link()` reads a link and changes nothing.
+- **The signed address decides who answers.** `ApprovalStore.decide()` matches
+  the signed email first, so an empty employee id never matches a blank step. An
+  address that is not on the request is refused. The link, the email reply and
+  the online vote no longer use `any_pending`.
+- **Modes are enforced.** In order mode only the first waiting approver may
+  answer, and `_notify_approval` emails only that person. `notify_next_approver()`
+  in `AutoRunner` emails the next person once, after the person before answers.
+  The mode now goes to the web API, so "Any one approver" closes on the first
+  answer and on a rejection.
+- **A workflow resumes once.** `resume_decided()` writes `resumed = "claiming"`
+  under the record lock before the run. A later tick or a button press cannot
+  take the same record. A failed run is marked `failed` with `resume_error`.
+  An `expired` request is marked `expired` and is not continued.
+- **Writes cannot be lost.** `RecordStore` has one lock per record
+  (`RecordStore.lock()`), shared by the window, the scheduler and the answer
+  page. `decide`, `expire_due` and `pull_decisions` read and write under it.
+- **A waiting push cannot erase an answer.** `approval_table.push()` leaves the
+  answer columns alone when the record is still pending. `pull_decisions()` reads
+  only decided rows (`fetch_decisions`) and follows the mode when it applies an
+  answer.
+- **Web API.** `POST /api/approvals` replaces the token of an existing approver
+  (unique `(approval_id, email)`), `PATCH /api/approvals` writes the status into
+  the admin table, and the vote update is guarded by `decision IS NULL`.
+- **A sync failure reaches the page.** `approval_sync.sync()` returns warnings
+  instead of hiding them.
+- **Tests:** `tests/services/test_approval_rules.py` (10) and
+  `tests/services/test_approval_runner.py` (4).
+
+Still open from the review: signed codes in email replies, retry for `close()`,
+link expiry, reminders, audit trail, delegation and retention.
 
 ### 31. Assistant skills, online approvals on Vercel and the local approvals log
 
@@ -696,6 +734,33 @@ then 0.
   the approvals table, a local address with and without the `sqlite://` part, manual table
   columns and the URL parts. No live PostgreSQL, MySQL, Google Sheets or shared CSV server was
   used here.
+
+### 33. The engine runs as a service, and the window is its client
+
+- **New `service_main.py`.** It never imports PySide6. It opens the project, starts the worker
+  queue (with `recover()`), the trigger listeners, the tick loop every 20 s, the answer page and
+  the online sync. So a schedule, an approval answer and a timeout keep working after the window
+  closes.
+- **Local API only.** The service listens on `127.0.0.1` and needs a token from
+  `settings/service_token` in the `Authorization: Bearer` header. Routes: `status`, `approvals`,
+  `approvals/decide`, `runs`, `runs/cancel`, `tick`, `sync`, `reload`, `shutdown`, and `health`.
+  The client is `app/services/service_api.py`.
+- **One writer, one lock.** `settings/service.lock` holds the pid and the port. A second service
+  on the same project refuses to start. When a service answers for the project, the window does
+  not start the queue or the listeners, so nothing runs twice.
+- **Unlock without a person.** `python service_main.py --workspace PATH --save-key` keeps the
+  project password in `settings/service_key.bin`, encrypted by Windows DPAPI for that Windows
+  account. `--password` and `OFFICEMIND_WORKSPACE_PASSWORD` also work. macOS and Linux need
+  their store added; on those systems the option is refused with a clear message.
+- **Commands:** `--status`, `--stop`, `--forget-key`, `--port`, `--interval`, `--log`. The log
+  rotates at 1 MB, 5 files, in `settings/service.log`.
+- **Tests:** `tests/services/test_service_api.py` covers the token, the health route, status, a
+  refused second service, a decision through the API, a second decision on the same request, and
+  the lock at stop. 6 tests pass.
+- **Still open from the plan:** the OS service install (Windows service, launchd, systemd), the
+  UI commands to start the service and to show its live status, idempotent resume as a keyed job,
+  encrypted key storage on macOS and Linux, and the Phase 2 work (hosted gateway as the main
+  approver path, document-bound approvals, staff directory, backups, alerts, migrations).
 
 ## Not done
 

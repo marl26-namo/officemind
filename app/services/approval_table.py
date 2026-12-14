@@ -45,6 +45,9 @@ COLUMNS = (
     "due", "on_timeout", "escalated_to", "resumed", "created", "updated", "context",
 )
 _TEXT_COLUMNS = ("message", "approvers", "comment", "context")
+# A push of a waiting request must never overwrite these: a person may already
+# have answered in the database.
+DECISION_COLUMNS = ("status", "decided_by", "decided_at", "comment")
 
 
 class ApprovalTableError(RuntimeError):
@@ -465,13 +468,22 @@ def _placeholder(engine: str) -> str:
     return "?" if engine == "SQLite" else "%s"
 
 
-def _upsert_sql(cfg: ApprovalTableConfig) -> str:
+def _upsert_sql(cfg: ApprovalTableConfig, keep_decision: bool = False) -> str:
+    """The statement that writes one row.
+
+    ``keep_decision`` leaves the answer columns of an existing row alone, so a
+    waiting request that is saved again cannot erase a decision from the table.
+    """
     table = _safe_name(cfg.table) or DEFAULT_TABLE
     mark = _placeholder(cfg.engine)
     placeholders = ", ".join(mark for _ in COLUMNS)
-    updates = ", ".join(f"{name}=excluded.{name}" for name in COLUMNS if name != "id")
+    changed = [name for name in COLUMNS if name != "id"
+               and not (keep_decision and name in DECISION_COLUMNS)]
+    if not changed:
+        return ""
+    updates = ", ".join(f"{name}=excluded.{name}" for name in changed)
     if cfg.engine == "MySQL":
-        updates = ", ".join(f"{name}=VALUES({name})" for name in COLUMNS if name != "id")
+        updates = ", ".join(f"{name}=VALUES({name})" for name in changed)
         return (f"INSERT INTO {table} ({', '.join(COLUMNS)}) VALUES ({placeholders}) "
                 f"ON DUPLICATE KEY UPDATE {updates}")
     return (f"INSERT INTO {table} ({', '.join(COLUMNS)}) VALUES ({placeholders}) "
@@ -491,11 +503,12 @@ def _sql_rows(cfg: ApprovalTableConfig) -> list[dict]:
         connection.close()
 
 
-def _sql_upsert(cfg: ApprovalTableConfig, row: dict) -> None:
+def _sql_upsert(cfg: ApprovalTableConfig, row: dict, keep_decision: bool = False) -> None:
+    statement = _upsert_sql(cfg, keep_decision=keep_decision)
     connection = _connect(cfg)
     try:
         cursor = connection.cursor()
-        cursor.execute(_upsert_sql(cfg), tuple(row.get(name, "") for name in COLUMNS))
+        cursor.execute(statement, tuple(row.get(name, "") for name in COLUMNS))
         connection.commit()
     finally:
         connection.close()
@@ -543,11 +556,20 @@ def _csv_ensure(cfg: ApprovalTableConfig) -> None:
         _csv_write(cfg, [])
 
 
+def _keep_decision(old: dict, row: dict) -> dict:
+    """A waiting push keeps the answer that is already in the file."""
+    if str(row.get("status") or "") != "pending":
+        return row
+    if str(old.get("status") or "") in ("approved", "rejected", "expired"):
+        return {**row, **{name: old.get(name, "") for name in DECISION_COLUMNS}}
+    return row
+
+
 def _csv_upsert(cfg: ApprovalTableConfig, row: dict) -> None:
     rows = _csv_rows(cfg)
     for index, old in enumerate(rows):
         if old.get("id") == row.get("id"):
-            rows[index] = row
+            rows[index] = _keep_decision(old, row)
             break
     else:
         rows.append(row)
@@ -658,6 +680,8 @@ def _sheet_upsert(cfg: ApprovalTableConfig, row: dict) -> None:
                        {"values": [values], "majorDimension": "ROWS"})
         return
     line = index + 2                                  # +1 header, +1 starts at 1
+    kept = _keep_decision(rows[index], row)
+    values = [kept.get(name, "") for name in COLUMNS]
     url = (f"{SHEETS_ENDPOINT}/{sheet}/values/{_sheet_range(cfg, f'A{line}:U{line}')}"
            "?valueInputOption=RAW")
     _sheet_request("PUT", url, token, {"values": [values], "majorDimension": "ROWS"})
@@ -687,7 +711,7 @@ def push(cfg: ApprovalTableConfig, record: dict) -> None:
     elif cfg.is_sheets:
         _sheet_upsert(cfg, row)
     else:
-        _sql_upsert(cfg, row)
+        _sql_upsert(cfg, row, keep_decision=str(record.get("status") or "") == "pending")
 
 
 def fetch_rows(cfg: ApprovalTableConfig) -> list[dict]:
@@ -698,6 +722,27 @@ def fetch_rows(cfg: ApprovalTableConfig) -> list[dict]:
     if cfg.is_sheets:
         return _sheet_rows(cfg)
     return _sql_rows(cfg)
+
+
+def fetch_decisions(cfg: ApprovalTableConfig) -> list[dict]:
+    """Only the rows that carry an answer, so a tick does not read the whole table."""
+    ensure_table(cfg)
+    if cfg.is_csv or cfg.is_sheets:
+        rows = _csv_rows(cfg) if cfg.is_csv else _sheet_rows(cfg)
+        return [row for row in rows if str(row.get("status") or "") in
+                ("approved", "rejected", "expired")]
+    table = _safe_name(cfg.table) or DEFAULT_TABLE
+    mark = _placeholder(cfg.engine)
+    connection = _connect(cfg)
+    try:
+        cursor = connection.cursor()
+        cursor.execute(f"SELECT {', '.join(COLUMNS)} FROM {table} "
+                       f"WHERE status IN ({mark}, {mark}, {mark})",
+                       ("approved", "rejected", "expired"))
+        return [{name: ("" if value is None else str(value)) for name, value in zip(COLUMNS, row)}
+                for row in cursor.fetchall()]
+    finally:
+        connection.close()
 
 
 def count_rows(cfg: ApprovalTableConfig) -> int:
