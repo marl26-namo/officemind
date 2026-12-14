@@ -61,6 +61,7 @@ def _token_request(url: str, fields: dict) -> dict:
     request = Request(url, data=data, method="POST", headers={
         "Content-Type": "application/x-www-form-urlencoded",
         "Accept": "application/json",
+        "User-Agent": "OfficeMind",
     })
     try:
         with urlopen(request, timeout=TIMEOUT) as answer:      # noqa: S310 - fixed https address
@@ -173,6 +174,29 @@ def access_token(config: dict, requester=None) -> str:
     raise GoogleSignInError("Sign in with Google first, then test the connection again.")
 
 
+_REFUSAL_HINTS = {
+    "access_denied": "Sign in with the Google account that owns the Google Cloud project, "
+                     "or add that account as a test user on the OAuth consent screen. "
+                     "If the app is still in Testing, only test users can sign in.",
+    "admin_policy_enforced": "Your Google Workspace administrator blocks this app. "
+                             "Ask the administrator to allow it.",
+    "invalid_client": "The client ID or secret is wrong, or the client is not type "
+                      "Desktop app. Check the values from Google Cloud Console.",
+    "redirect_uri_mismatch": "The client is not type Desktop app. Change the client type, "
+                             "then sign in again.",
+    "invalid_scope": "The Sheets permission is not allowed for this client. "
+                     "Add it on the OAuth consent screen.",
+    "unsupported_response_type": "The client is not type Desktop app. Change the client type.",
+}
+
+
+def _refusal(code: str) -> str:
+    """A message a person can act on, with the code Google sent."""
+    hint = _REFUSAL_HINTS.get(code, "Check the client ID, the client type and the "
+                                    "permissions in Google Cloud Console.")
+    return f"Google refused the sign-in ({code}). {hint}"
+
+
 def _expiry(expires_in) -> str:
     try:
         seconds = int(expires_in or 0)
@@ -273,7 +297,7 @@ class GoogleSignIn:
         if not answer:
             raise GoogleSignInError("The sign-in was cancelled.")
         if answer.get("error"):
-            raise GoogleSignInError(f"Google refused the sign-in: {answer['error']}.")
+            raise GoogleSignInError(_refusal(str(answer["error"])))
         if answer.get("state") and answer["state"] != self.state:
             raise GoogleSignInError("The answer did not belong to this sign-in. Try again.")
         return exchange_code(self.client_id, answer.get("code", ""), self.redirect_uri,

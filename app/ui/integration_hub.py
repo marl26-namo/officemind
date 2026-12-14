@@ -37,8 +37,18 @@ class IntegrationHub(QObject):
             self.changed.emit()
 
     def _publish(self) -> None:
-        sync_catalog(self.store.items(), self.plugins.keys())
+        from ..agents import channels
+        try:
+            config = channels.load_from_workspace(self.workspace)
+        except Exception:                     # a project with no channels file yet
+            config = None
+        sync_catalog(self.store.items(), self.plugins.keys(), channel_config=config)
         clear_node_icon_cache()
+
+    def refresh_channels(self) -> None:
+        """Republish the nodes after Settings -> Channels was saved."""
+        self._publish()
+        self.changed.emit()
 
     def _changed(self) -> None:
         self._publish()

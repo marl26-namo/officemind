@@ -123,6 +123,19 @@ class ExecutorTests(unittest.TestCase):
         res = Executor(self.flow(ep), transport=lambda r: Response(500, "x"), dry_run=False).run()
         self.assertEqual(res["status"], "error")
 
+    def test_a_plain_step_is_recorded_for_the_agent(self):
+        self.assertEqual(nc.profile_for("task"), "task")
+        self.assertIn("what to do", " ".join(nc.problems("task", nc.default_config("task"))))
+        ready = {**nc.default_config("task"), "instruction": "Back up the files"}
+        self.assertEqual(nc.problems("task", ready), [])
+        flow = {"id": "wf", "name": "T", "links": {"agent_id": ""},
+                "nodes": [{"id": "t", "type": "manual", "trigger": True, "config": {"sample": []}},
+                          {"id": "k", "type": "task", "name": "Wrap up", "config": ready}],
+                "edges": [{"from": "t", "port": 0, "to": "k"}]}
+        res = Executor(flow).run()
+        self.assertEqual(res["status"], "success")
+        self.assertIn("Back up the files", res["steps"][1]["note"])
+
     def test_if_branches(self):
         cond = {"combine": "AND", "rules": [{"left": "{{amount}}", "op": "greater than", "right": "5000"}]}
         self.assertTrue(evaluate(cond, {"amount": "7000"}))

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
+from ...agents import channels
 from ...agents.routines import ai_routines, external_steps
 from ..canvas import NODE, NodeItem, WorkflowScene, WorkflowView
 from ..icons import node_pixmap
@@ -39,7 +40,8 @@ def _person_name(flow: dict) -> str:
 
 
 class BuilderPage(QWidget):
-    open_agents_requested = Signal()
+    open_agents_requested = Signal()      # the AI Assistant asked for an agent
+    ai_build_requested = Signal()         # open the AI Assistant tab to build a workflow
 
     def __init__(self, workspace: Workspace | None = None):
         super().__init__()
@@ -69,6 +71,7 @@ class BuilderPage(QWidget):
         self.list_view.open_requested.connect(self.open_workflow)
         self.list_view.delete_requested.connect(self.delete_workflow)
         self.list_view.new_requested.connect(self.new_workflow)
+        self.list_view.ai_requested.connect(self.build_with_ai)
         self.stack.addWidget(self.list_view)
         self.stack.addWidget(self._build_editor())
         root.addWidget(self.stack, 1)
@@ -142,8 +145,10 @@ class BuilderPage(QWidget):
         body.addWidget(self.picker)
         self.node_panel = NodePanel()
         self.node_panel.connections = self.connections
+        self.node_panel.workspace = self.workspace
         self.node_panel.hide()
         self.node_panel.changed.connect(lambda _n: self._mark_dirty())
+        self.node_panel.test_requested.connect(self._test_node)
         self.scene.node_clicked.connect(self._open_node_panel)
         self.scene.graph_changed.connect(self.node_panel.node_removed)
         body.addWidget(self.node_panel)
@@ -170,7 +175,7 @@ class BuilderPage(QWidget):
         for name, tip, fn in [("plus", "Add node", self.toggle_picker),
                               ("search", "Search nodes", self.toggle_picker),
                               ("note", "Add sticky note", lambda: None),
-                              ("sparkles", "Build with AI", lambda: None)]:
+                              ("sparkles", "Build with AI", self.build_with_ai)]:
             b = IconButton(name, "", "icon", 18, tip)
             b.setFixedSize(34, 34)
             b.clicked.connect(fn)
@@ -218,7 +223,11 @@ class BuilderPage(QWidget):
             items = [it for it in CATALOG.values() if it.category == cat]
             if not items:
                 continue
-            title = {"Core": "Core nodes", "Plugins": "Your apps",
+            title = {"Triggers": "Triggers", "Actions": "Actions", "Logic": "Logic",
+                     "Data transformation": "Data transformation", "AI": "AI",
+                     "Integrations": "Integrations",
+                     "Core": "Core nodes", "Plugins": "Your apps",
+                     "Documents": "Files and documents", "Data": "Database",
                      "Custom": "Your integrations"}.get(cat, cat)
             header = QListWidgetItem(title.upper())
             header.setFlags(Qt.ItemFlag.NoItemFlags)
@@ -361,6 +370,7 @@ class BuilderPage(QWidget):
         self.connections = ConnectionStore(workspace)
         if hasattr(self, "node_panel"):
             self.node_panel.connections = self.connections
+            self.node_panel.workspace = workspace
 
     def set_workspace(self, workspace: Workspace | None) -> None:
         """Point the page at another workspace folder (or none)."""
@@ -521,6 +531,48 @@ class BuilderPage(QWidget):
         self.open_workflow(stem)
         self._write(quiet=True)          # store the starter steps right away
 
+    def build_with_ai(self) -> None:
+        """Open the AI Assistant tab, where the AI asks and drafts the workflow."""
+        if self.library:
+            self.ai_build_requested.emit()
+
+    def open_ai_flow(self, flow: dict) -> None:
+        """Check, save an AI-made workflow and show it on the canvas (no extra window)."""
+        if not self.library or not self.workspace or not flow:
+            return
+        from ...services import workflow_file
+        ok, report = workflow_file.verify(flow)
+        if not report:
+            report = "checked"
+        if not ok:
+            # The steps were already checked while they were made. A failed file check only
+            # gets a note, so the person still gets the workflow in Workflows and on the
+            # canvas, where it can be fixed.
+            self.log(f"The AI workflow needs attention: {report}")
+        stem = self.workspace.unique_flow_stem(flow["name"])
+        try:
+            self.library.save(stem, flow)
+        except (WorkspaceError, OSError) as exc:
+            QMessageBox.warning(self, "AI workflow",
+                                f"The workflow could not be saved.\n\n{exc}")
+            return
+        self.list_view.refresh()
+        self.open_workflow(stem, "Editor")
+        self.log(f"AI built {stem}.flow  ·  {len(flow['nodes'])} steps  ·  file check {report}")
+        # A step that still needs the person (an endpoint, an address) opens in its panel.
+        QTimer.singleShot(150, self._focus_first_problem)
+
+    def _focus_first_problem(self) -> None:
+        """Select the first step whose settings the person must still fill in."""
+        for node in self.scene.nodes():
+            if node_config.problems(node.key, node.config):
+                self.scene.clearSelection()
+                node.setSelected(True)
+                self._open_node_panel(node)
+                self.log(f"{node.name} needs your details: "
+                         f"{node_config.problems(node.key, node.config)[0]}")
+                return
+
     def delete_workflow(self, stem: str) -> None:
         if not self.library:
             return
@@ -542,6 +594,10 @@ class BuilderPage(QWidget):
         self.library.delete(stem)
         self.list_view.refresh()
 
+    def set_automation(self, service) -> None:
+        """The listeners, so activating or pausing a workflow takes effect at once."""
+        self._automation = service
+
     def _active_toggled(self, on: bool):
         flow = self.current_flow
         if not flow:
@@ -552,6 +608,12 @@ class BuilderPage(QWidget):
         self.log(f"{flow['name']} {'activated' if on else 'paused'}")
         self._write(quiet=True)
         self.list_view.refresh()
+        service = getattr(self, "_automation", None)
+        if service is not None:
+            try:
+                service.refresh()
+            except Exception:                 # a busy service must not block the editor
+                pass
 
     def _save(self):
         if self.current_flow:
@@ -589,20 +651,32 @@ class BuilderPage(QWidget):
         cfg = node_config.ensure_config("ai_agent", {"agent_id": links.get("agent_id", "")})
         ai.config = cfg
         cfg["routines"] = ai_routines(routines)
-        ai.sync_size()
         s.connect_nodes(trigger, ai)
         previous, x = ai, -220
+        learned = []
         for step in external_steps(routines):
+            key = self._routine_node_key(step["kind"])
+            if not key:
+                # No integrated system or node for it: the AI agent does it as a routine.
+                learned.append(step["text"])
+                continue
             x += 190
-            node = s.add_node(self._routine_node_key(step["kind"]), QPointF(x, 0),
-                              step["text"][:44], f"{step['kind']} · {step['routine']}"[:60])
+            node = s.add_node(key, QPointF(x, 0), step["text"][:44],
+                              f"{step['kind']} · {step['routine']}"[:60])
             node.config = node_config.default_config(node.key)
             s.connect_nodes(previous, node)
             previous = node
+        if learned:
+            cfg["routines"] = [*cfg["routines"], {
+                "id": "rt_work", "name": "Other work",
+                "steps": [{"text": text, "kind": "Knowledge"} for text in learned]}]
+            cfg["instruction"] = "\n".join(f"- {text}" for text in learned)
+            cfg["use_tools"] = True
+        ai.sync_size()
 
     @staticmethod
     def _routine_node_key(kind: str) -> str:
-        """The integration node a routine step needs, or a plain HTTP step as a place to start."""
+        """The integration node a routine step needs, or '' when no node can do it."""
         wanted = {"Messaging": ("Messaging channel",),
                   "Payment": ("Mobile money", "Online banking"),
                   "Integration": ("REST API", "OAuth app", "MCP server", "Database", "Custom")}
@@ -610,7 +684,7 @@ class BuilderPage(QWidget):
             for item in CATALOG.values():
                 if item.dynamic and item.kind == type_name:
                     return item.key
-        return "http"
+        return ""
 
     def _tidy(self):
         self.view.fit_graph()
@@ -637,13 +711,58 @@ class BuilderPage(QWidget):
         self.log(f"{'Live' if live else 'Test'} run started")
         if not self.log_view.isVisible():
             self._toggle_logs()
+        from ...automation.platform import Environment
+        initial = {}
+        if self.workspace is not None:
+            values = Environment(self.workspace).run_values()
+            if values:
+                initial["env"] = values
         self._worker = RunWorker(flow, dry_run=not live, approvals=self.approvals,
                                  run_id=self._run_record["id"], connections=self.connections,
                                  custom_lookup=lambda k: (self.hub.store.get(k) or {}).get("config"),
-                                 parent=self)
+                                 mail=channels.load_from_workspace(self.workspace),
+                                 workspace=self.workspace, agent_runner=self._agent_runner,
+                                 initial=initial, parent=self)
         self._worker.step.connect(self._on_run_step)
         self._worker.done.connect(self._on_run_done)
         self._worker.start()
+
+    def _agent_runner(self, text: str, provider_id: str, context: dict) -> dict:
+        """Let an AI Agent step do real work with the tools turned on in Connect → Tools."""
+        from ...services import ai, ai_tools, tool_chat
+        provider = provider_id or ai.default_provider_id()
+        if not provider:
+            raise ValueError("No AI provider is set up. Add one under Integrations → Add → AI provider.")
+        role = str((context or {}).get("owner_position") or "")
+        chat = tool_chat.ToolChat(provider, ai_tools.Toolbox(self.workspace, role=role),
+                                  autonomous=True)
+        return chat.send(text)
+
+    def _test_node(self, node) -> None:
+        """Run one node with sample data, so a person can check its settings."""
+        if node is None or self.current_flow is None:
+            return
+        self._write(quiet=True)
+        nodes, edges = self.scene.to_graph()
+        flow = {"id": self.current_flow["id"], "name": self.current_flow.get("name", ""),
+                "nodes": flows.with_connections(nodes, edges), "edges": edges}
+        from ...automation import test_node
+        try:
+            step = test_node(
+                flow, node.node_id, {}, connections=self.connections,
+                custom_lookup=lambda k: (self.hub.store.get(k) or {}).get("config"),
+                mail=channels.load_from_workspace(self.workspace),
+                workspace=self.workspace, agent_runner=self._agent_runner, dry_run=True)
+        except Exception as exc:                       # noqa: BLE001 - shown in the log
+            node.set_state("error")
+            self.log(f"Test {node.name} failed: {exc}")
+            return
+        node.set_state({"success": "success", "skipped": "success", "error": "error",
+                        "waiting": "running"}.get(step.get("status"), "idle"))
+        note = f" · {step['note']}" if step.get("note") else ""
+        self.log(f"Test {node.name}: {step.get('status')}{note}")
+        if step.get("output") not in (None, {}, ""):
+            self.log(f"Output: {str(step['output'])[:300]}")
 
     def _on_run_step(self, step: dict):
         node = next((n for n in self.scene.nodes() if n.node_id == step["node_id"]), None)

@@ -7,3 +7,6 @@ python-pptx>=0.6.23
 reportlab>=4.2
 pypdf>=5.0
 Pillow>=10.0
+# Shared approvals table in a real database (optional; SQLite, CSV and Google Sheets work without them)
+psycopg2-binary>=2.9
+PyMySQL>=1.1

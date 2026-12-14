@@ -1,5 +1,7 @@
+import io
 import json
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 from app.services import ai
@@ -67,6 +69,44 @@ class CustomProviderTests(unittest.TestCase):
         text, seen = self._call(record("o", "Local", "Ollama", api_key=""),
                                 {"message": {"content": "o"}})
         self.assertEqual((text, seen["url"].endswith("/api/chat")), ("o", True))
+
+    def test_requests_name_the_app(self):
+        _text, seen = self._call(record("a", "Groq", "OpenAI-compatible"),
+                                  {"choices": [{"message": {"content": "ok"}}]})
+        headers = {k.lower(): v for k, v in seen["headers"].items()}
+        self.assertEqual(headers.get("user-agent"), "OfficeMind")
+
+    def test_a_firewall_block_is_explained(self):
+        register_providers([record("a", "Groq", "OpenAI-compatible")])
+
+        def blocked(request, timeout=0):
+            raise urllib.error.HTTPError("https://api.example.com", 403, "Forbidden", {},
+                                         io.BytesIO(b'{"error":{"code":1010}}'))
+        with patch.object(ai, "urlopen", blocked):
+            with self.assertRaises(AIError) as caught:
+                generate_reply("a", "hello")
+        self.assertIn("1010", str(caught.exception))
+        self.assertIn("firewall", str(caught.exception))
+
+    def test_a_full_request_address_is_not_doubled(self):
+        rec = record("n", "NVIDIA", "OpenAI-compatible",
+                     url="https://integrate.api.nvidia.com/v1/chat/completions",
+                     model="thinkingmachines/inkling-2-mini")
+        text, seen = self._call(rec, {"choices": [{"message": {"content": "12"}}]})
+        self.assertEqual(text, "12")
+        self.assertEqual(seen["url"], "https://integrate.api.nvidia.com/v1/chat/completions")
+
+    def test_own_request_fields_go_into_the_body(self):
+        rec = record("n", "NVIDIA", "OpenAI-compatible",
+                     body='{"temperature": 1, "top_p": 1, "reasoning_effort": "high",'
+                          ' "stream": true}')
+        _text, seen = self._call(rec, {"choices": [{"message": {"content": "ok"}}]})
+        self.assertEqual(seen["body"]["temperature"], 1)
+        self.assertEqual(seen["body"]["top_p"], 1)
+        self.assertEqual(seen["body"]["reasoning_effort"], "high")
+        # One answer is read as JSON, so a stream request is sent as one answer.
+        self.assertIs(seen["body"]["stream"], False)
+        self.assertEqual(seen["body"]["model"], "m1")
 
     def test_bad_response_is_reported(self):
         with self.assertRaises(AIError):

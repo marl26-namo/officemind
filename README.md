@@ -24,6 +24,7 @@ officemind_ai/
 │   └── brands/               # optional official SVG logos, see README inside
 └── app/
     ├── data/                 # static integration catalogs and sample content
+    ├── automation/           # workflow engine: graph, validator, executor, runs, nodes
     ├── services/             # workspace, flows, backup, AI, credentials, integrations
     └── ui/
         ├── theme.py          # colour tokens and the global stylesheet
@@ -52,6 +53,69 @@ tests/
 └── workflows/
 tools/make_filetype_icons.py  # redraws the .flow / .omb icons from the logo
 ```
+
+## Workflow engine
+
+Workflows run on the engine in `app/automation/`. The engine is separate from AI: a
+workflow with no AI model runs the same way. Every node has one interface (input,
+operation, output), and the run record gives a status for every node. A workflow is
+checked before it runs, each node runs in a safe order, and a run can be stopped.
+
+New node kinds are added as one small class; the engine does not change. See
+`docs/workflow-engine-phase1.md` for the structure and examples,
+`docs/workflow-nodes.md` for every node, its input and output, its settings and its
+error behaviour, `docs/workflow-engine-phase4-5.md` for loops, branches,
+expressions, sub-workflows and background workers, and
+`docs/workflow-monitoring-platform.md` for the Executions screen, templates,
+versions, team access, variables and the schedule calendar. Developers who add an
+integration of their own start with `docs/integration-sdk.md`.
+
+### Workflows that start by themselves
+
+A workflow with a trigger and the status **active** starts when its event happens:
+a webhook request, new mail, a new or changed database row, a new file in a folder,
+or a due clock time. Nobody presses Run. Saving a workflow does not start it; the
+Active switch does. Duplicate events are refused, so a retried request or a restart
+never repeats old work. The listeners and the queue are separate: the HTTP request
+is answered at once and a background worker runs the workflow. Run the service
+without the editor with `python -m app.automation.listeners <workspace>`. See
+`docs/automation-triggers.md` for the settings, the states, the monitoring record
+and the server setup.
+
+**Workers, as in Activepieces.** One durable queue in SQLite, several worker
+threads that claim jobs, a lease per job, retries with backoff, recovery after a
+crash, and one run status for every step. Two things are new: each worker
+registers and sends a heartbeat, so `AutomationService.status()` lists every worker
+with its online state and live job count (the **Workers** card on the Executions
+page shows it: worker name, online mark, running jobs and last beat); and a run
+that passes its time limit stops with the status `timeout` instead of running
+forever (300 seconds by default, `timeout=` on `ExecutionManager`).
+
+### Node system
+
+Nodes are grouped in five categories in the canvas picker: Triggers, Actions, Logic,
+Data transformation and AI. Each node has its own settings panel, a definition of
+its input and output, an About page with help, a **Test this step** button, error
+reporting, and its status on the canvas during a run. Common workflows need no
+code: branch, merge, filter, loop, wait, compare, stop and fall back, then change
+data with variables, fields, maps, JSON, aggregates, splits, dates and text. AI
+steps (text, extraction, classification, summary) use the AI provider integrations.
+
+The graph engine still refuses a connection back to an earlier node. The Loop /
+Iterate node repeats work inside one step with a limit, which covers ordinary list
+work without a graph loop.
+
+### Integrations
+
+Apps run through one integration framework in `app/automation/integrations/`: a
+registry finds an app and its actions, the connection manager loads the saved
+sign-in, and the executor checks the inputs, signs in, refreshes an expired token,
+applies a timeout and retries busy answers. The first apps are Gmail, Google Sheets,
+Google Calendar, Google Drive, WhatsApp, Telegram, PostgreSQL, MySQL, REST API,
+Airtel Money and TNM Mpamba.
+
+Adding an app means one provider module; the workflow engine and canvas do not
+change. See `docs/integrations.md` for the interface and the steps to add one.
 
 ## Workspace folder
 
@@ -112,9 +176,39 @@ workstation) with the admin UI in `app/ui/pages/agents.py`.
 - **Approvals by reply**: approvers receive "Approval needed (LV-12)..." and reply `APPROVE LV-12`
   or `REJECT LV-12 reason` (a bare `yes` works when only one request is waiting). The admin can
   also decide, cancel or retry from the page; overrides are audited.
-- **Channels** (Agents page -> Channels): SMTP out, IMAP in (mail must pass SPF/DKIM by default),
-  WhatsApp Cloud API with signed webhooks. Secrets go to Windows Credential Manager or `OFFICEMIND_*`
-  environment variables. The webhook binds to 127.0.0.1; put HTTPS in front of it for Meta.
+- **Channels** (Settings -> Channels): one mailbox sets up SMTP out and IMAP in (mail must
+  pass SPF/DKIM by default), plus WhatsApp Cloud API with signed webhooks. Pick a mail service
+  (Gmail, Google Workspace, Outlook / Microsoft 365, Yahoo, iCloud, Zoho, Fastmail, Proton Bridge)
+  and the servers, ports and security fill in; any other host can be typed by hand. IMAP works over
+  SSL (port 993) or STARTTLS (port 143). A complete mailbox becomes a workflow node named
+  after the mail service (for example Gmail); a ready WhatsApp number becomes a WhatsApp node.
+- **Channel secrets stay in the project.** Passwords and tokens are sealed with the project key in
+  `credentials/channels.json`, so a `.omb` backup carries them and a restored project keeps working.
+  A Windows Credential Manager entry or `OFFICEMIND_*` environment variable is still read when a
+  value is missing (older setups), and is used when no project is open.
+- **Skills in the AI Assistant.** The left panel lists 28 ready prompts in fives
+  groups (Write, Communicate, Analyse, Plan, Automate). A click puts the prompt in
+  the composer. See `docs/assistant-skills.md`.
+- **An online approvals database on Vercel.** The Next.js project in `web/` runs
+  on Vercel with a Postgres database. The workflow admin defines the approval
+  table here (name and columns), pushes it to the web API once, and the app then
+  only checks that online table. When an approval email goes out, the approver
+  clicks the link, and the online table gets the answer. The **Approvals** page
+  has an **Online database** card with **Push table**, **Check online** and
+  **Sync online**; `app/services/approval_sync.py` keeps a local copy in
+  `settings/approvals_offline.sqlite`. See `docs/approvals-online.md`.
+- **One approvals table for every agent**, set on the **Database** node of a workflow. Tick
+  *Write the approval requests and decisions to this database*, pick the database type
+  (SQLite, PostgreSQL, MySQL, Google Sheets or a CSV file) and paste the connection address,
+  for example `postgresql://user:password@server:5432/database` or `data/approvals.db`.
+  A local file and an online server both work. OfficeMind makes the table and its columns
+  when they are missing. Each request and each decision is written there. A decision made in
+  the database is read back at the next tick, and every decision is emailed back to the agent
+  mailbox. PostgreSQL needs `psycopg2-binary`; MySQL needs `PyMySQL`
+  (both in `requirements.txt`). The Channels page holds only email and messaging now.
+- **Gmail**: turn on 2-Step Verification, make an App password, and use that 16-letter password for
+  SMTP and IMAP. The normal Google password does not work.
+- The webhook binds to 127.0.0.1; put HTTPS in front of it for Meta.
   WhatsApp only allows free-form replies within 24 hours of a person's last message.
 - **Run headless**: `python -m app.agents.runtime path/to/agents.db`
 - Tests: `python -m unittest discover tests/agents`
@@ -134,11 +228,37 @@ plug icon in the sidebar).
 - **Workflow nodes**: everything added is published to the node catalog (`sync_catalog`) and appears
   in the workflow picker, one row per action. An incoming Webhook is a trigger. Removing an
   integration removes its nodes from the canvas.
+- **Step node** (*Step*, key `task`): one office step in plain words, for work with no system
+  behind it, such as "Check the calendar" or "Print the minutes". The agent does it and the run
+  records it. A flow the AI chat builds never uses it: every statement with no integrated system
+  or node goes into the AI agent's **routines** (and its `instruction`), and the agent does that
+  work itself when the flow runs. So a real office routine needs no node for each step.
+- **The AI workflow chat knows the whole system**: what OfficeMind is for, how a person builds a
+  flow on the canvas, that one workflow is one kind of work, and that an employee may own many
+  workflows. It knows the usual secretary day as a worked example, and it always puts the agent
+  step first, right after the trigger. You still connect endpoint addresses, keys and accounts.
 - `app/ui/integration_hub.py` is shared by the Integrations page and the builder.
 - Addresses in `ONLINE_PLUGINS` (`app/data/integrations.py`) are placeholders; replace them with real
   server URLs. Settings are stored encrypted in the workspace folder (`integrations/`), so a
   backup carries them.
 - Tests: `python -m unittest discover tests/integrations`
+
+### Pieces (the Activepieces design, in Python)
+
+Every app is now built from the same parts Activepieces uses, in plain Python under
+`app/pieces/`: a **piece** holds a **sign-in** (none, secret text, basic, custom or
+OAuth2), its **actions** (with typed inputs) and its **triggers**. One file in
+`app/pieces/library/` adds an app; the engine, the canvas and the connections page do
+not change. The existing integrations keep working: `app/pieces/bridge.py` gives every
+piece the same interface the engine already uses.
+
+The native pieces are **MCP Client** (start a session, list the tools, call a tool on any
+remote MCP server, using a saved MCP server connection), **MCP Server** (the tool-call
+trigger and the reply action), **Slack** (send a message, list channels), **GitHub**
+(create, comment on and list issues) and **Notion** (create a page, query a database,
+search). Each app keeps its token in a saved connection of its own type (Slack, GitHub or
+Notion). See `docs/pieces.md` for the design and the steps to add one.
+Tests: `python -m unittest discover tests/pieces`.
 
 ### Test connections (sidebar: Connect → Test connections)
 
@@ -188,6 +308,36 @@ MCP session (`initialize`, then `notifications/initialized`), repeats the sessio
   (`app/services/integration_tests.py`) takes a transport, so the steps can be tested without
   a live system.
 - Tests: `python -m unittest discover tests/integrations`, `tests/ui/test_integration_tests_page.py`
+
+### Tools (sidebar: Connect → Tools)
+
+What the AI Assistant may do on this computer (`app/ui/pages/tools_page.py`,
+`app/services/ai_tools.py`, `app/services/tool_chat.py`). Five switches, all **off** until you
+turn them on, and each project keeps its own set in `settings/tools.json` (so a backup
+carries it):
+
+- **Run commands** – run a command such as `python`, `pip` or `git`, and read the exit code
+  and the output. It runs in the project's `documents` folder with a 60 s limit.
+- **Create and edit files** – write, add to or read a text file.
+- **Word documents** – make a `.docx` with a title, paragraphs and a table.
+- **PDF documents** – make a `.pdf` the same way.
+- **Excel spreadsheets** – make an `.xlsx` with headers and rows.
+
+Files are saved in the project's `documents` folder, and a path from the AI can never leave
+it. With a tool on, the chat asks the AI for JSON (`{"reply": ...}` or
+`{"tool": ..., "arguments": ...}`), runs the tool, hands the result back and lets the AI
+continue.
+
+**The chat can use the connected apps.** With a saved connection (Slack, GitHub,
+Notion, an MCP server or any other integration), the assistant gets one more tool,
+`app`. Its prompt lists each saved connection and its actions, and a call is
+`{"tool": "app", "arguments": {"app": "slack", "connection": "Work",
+"action": "send_message", "inputs": {"channel": "#general", "text": "hello"}}}`.
+The app runs the action through the same checks as a workflow step, and a key never
+enters the prompt. This is the Activepieces idea: a piece's actions become the
+agent's tools. The answer shows one short line per action, for example "Word documents: Saved
+report.docx.". With every tool off, the chat answers as plain text. A line under the message
+box says what the AI may use.
 
 ## Sign-in and project start
 
@@ -274,9 +424,12 @@ Text and layout adapt to the window and to the user:
 - Pages tighten their side margins when narrow (`app/ui/responsive.py`, `PageMargins`); the Documents
   stepper wraps into rows, secondary table columns hide, and the Agents inputs stack in one column.
 
-The main navigation groups Overview and Workflows under Workspace, AI Assistant
-and AI Agents under AI Studio, and the Action Centre, email and execution history
-under Operations.
+The sidebar now follows the Activepieces placement: **Workspace** (Overview,
+Workflows, Library), **Automation** (Executions, Action Centre), **Connect**
+(Integrations, Test connections, Tools) and **AI Studio** (AI Assistant, AI Agents),
+with **Settings** pinned at the bottom. The Settings page starts with the
+workspace group (Branding and Colours, Connections, Approvals, Documents,
+Workspace & Backup, Channels), then the person's preferences.
 An AI agent can be assigned to a workflow; assignments are one-to-one, so
 reassigning a workflow moves it from its previous agent.
 
@@ -314,6 +467,101 @@ In PowerShell, run `pyinstaller --noconfirm --clean OfficeMindAI.spec` and
 
 - Settings → Branding and Colours sets the organisation look, including every interface colour
 - Ctrl+K focuses search, Ctrl+B collapses the sidebar. The collapse button sits on the sidebar edge, so the logo stays clear when the bar is narrow
+- **Mail steps**: *Send email* and *Read mailbox* are built-in nodes. They use the project's
+  own mailbox (Settings → Channels), so a workflow — or the AI builder — can reply to a person
+  and pick up new mail with no extra service and no API key. Placeholders work in both:
+  `{{mail.0.from}}`, `{{name}}`. The **To** field is a list of the employee emails, with the
+  position and department, and **Automatic** writes to the employee the agent works for.
+  A workflow holds one send step and one read step; the AI builder never adds a second one.
+  A test run sends nothing and marks nothing as read, but it does read the real inbox, so the
+  log shows the messages.
+- **Mail that arrives**: the service reads the sender address and acts only when it belongs to
+  an employee with an enabled agent. Any other message, and any message that no workflow of
+  that agent owns, is recorded in the audit log and left alone.
+- **File and data nodes**: *Word document*, *PDF document*, *Excel sheet* and *Database* are
+  built-in nodes. They create, read, update and copy files in the project's `documents`
+  folder, and read, add, update or delete rows in a SQLite file in the project (for example
+  `data/officemind.db`). A test run never writes a file or changes a row. An **AI Agent** step
+  can also do the work itself with the tools turned on under Connect → Tools.
+- **Build with AI** (Workflows page): the button opens the **AI Assistant** tab, with no extra
+  window. One sentence is enough: "create a secretary workflow" or "build the daily office
+  administration workflow". The AI reasons about the work, chooses the agent that fits it, the
+  approver, the trigger and the steps, and writes a normal `.flow` file: the same node types,
+  settings, columns and connections a person would make. It is saved as
+  `workflows/<name>.flow`, so it appears in the Workflows list, and the canvas opens at once;
+  when a system first has to be approved, that button opens it. **Open in builder** does the
+  same. A chat message that asks for a workflow switches to this builder by itself, so the AI
+  never makes a Word file instead. The plan is checked before it is saved, so an unknown step,
+  approver or missing trigger is reported instead of saved. A word where a number belongs (for
+  example "completed") is replaced with the normal setting, so the editor still opens. The AI
+  provider picker lists every provider under Integrations, so one API key can serve many
+  agents.
+- **The chat shows its work.** While the AI plans, a card in the chat lists each step as it
+  happens: the agent files it read (agents, the employees they work for, who reports to whom),
+  what it is thinking, the plan it wrote, the node check, and the finished workflow. A chat
+  with tools on also shows each file or command as the AI runs it. The card ends with **Done**,
+  then the workflow card appears and the canvas opens. This is the same idea as a Claude
+  answer that shows its steps.
+- **The workflow build does not read the `templates` folder.** The plan follows your words and
+  the app's own knowledge only. A file is used only when you attach it in the chat. The
+  `templates` folder stays available for uploads and for approvals, but the builder never opens
+  it on its own.
+- **Scheduled workflows really run.** While the app is open, one background mail service
+  checks the schedule trigger and the inbox every 20 seconds. A due workflow runs **live**: it
+  reads the real mailbox and files and sends real email, once for each minute. The same minute
+  never runs twice. An approval answer from the inbox continues the run on the next check.
+- **The schedule time is picked, not typed.** The Times of day field now has a clock picker
+  (hours and minutes) with an Add time button.
+- **A document goes in the job folder of the agent's employee.** A file node with a plain name,
+  for example `day-report.docx`, saves under `documents/secretary/` for the Secretary's agent,
+  and `documents/director/` for the Director's agent. Before the first step, a live run makes
+  `documents/<job>/`, `documents/<job>/reports/` and `documents/reports/`. The AI puts each
+  file in the subfolder that fits it (`reports/`, `letters/`, `invoices/`, `forms/`) and the
+  app makes that folder too.
+- **The channels have a test.** Settings → Channels has **Send test email** (one email plus an
+  IMAP login) and **Send test WhatsApp message** (one message). Each test tells you what
+  worked and what failed. Save the settings before you test.
+- **The email step attaches what the run made.** The Send email step attaches every document
+  the run created from the job folder, unless you turn off **Attach the documents this run
+  made**. A bare file name in Files to attach is also read from that job folder.
+- **Approvals arrive by email or WhatsApp.** An approval step with **Notify through** set to
+  Email or a messaging channel sends the request to the approver's employee with the attached
+  document. **In app** also sends the email when the mailbox in Settings → Channels is ready,
+  so the approver can answer from a phone. The email has **Approve** and **Reject** buttons
+  that open the **Answer link** of the approval node (by default `http://127.0.0.1:8765`).
+  The click writes the answer straight to the approvals table; the approver does not reply
+  to the email. The address must reach the computer that runs OfficeMind, so a phone on the
+  same network uses that computer's address, for example `http://192.168.1.20:8765`, and the
+  app must stay open. A plain `APPROVE <id>` / `REJECT <id>` reply still works as a fallback.
+  Every mail step uses the SMTP and IMAP settings from Settings → Channels, so no node keeps
+  its own password.
+- **The workflow continues after the decision.** The app reads the table, finds the approved
+  request, and goes on from that step at once, for example it sends the email to the Director
+  with the document still attached. A rejection follows the rejected branch, or stops there
+  when the flow has none. A decision made in the database is read back at the next check.
+- **The real staff email is used.** The approval request goes to the address in the project's
+  staff list for the approver agent's employee, not to a sample address. The step note shows
+  the addresses that were emailed, or the reason the mail did not go out. A reply by email is
+  also matched to the approver by the sender's address.
+- **The clock no longer stops on a time zone.** An approval that ran out of time compared a
+  stored time that had a time zone with the local clock that had none. Both are now compared in
+  the same form, so the schedule keeps running.
+- **Saved chats.** Every chat is kept in the project (`settings/chats.json`, encrypted with the
+  workspace) and listed under **RECENT**. **New chat** starts a fresh one. Click a chat to open
+  it again, with its messages. Backup and restore bring the chats with the project.
+- **The AI reads the agent files, with no agent picker.** There is no "agent that runs this
+  workflow" selector. The AI reads the project's agents, the employee each agent works for,
+  their department and manager, and decides who runs the work and who approves it. A project
+  with no agent gets a red note and an **Open AI Agents** button instead, and nothing is
+  created until an agent exists.
+  - **Which agent approves.** When a step waits for approval, the AI names the approver; if it
+    leaves it empty, the app uses the senior agent (manager, director, head or chief). Each
+    agent asks the employee it works for. Nothing asks for a name or an email address: the
+    addresses live on the AI Agents page, and an email step with no recipient uses the address
+    of the employee the owning agent works for.
+  - **Mail and other setup.** A mailbox that is not ready becomes a note in the chat, with the
+    page that fixes it, instead of a question. The workflow is still made, so it is ready as a
+    starting point after the agents and employees are added.
 - Workflows page: "+" opens the node picker, drag from a node's right dot to connect, Delete removes, wheel zooms, middle-drag pans, "Run workflow" simulates a run
 - Startup shows a brief YouTube-style red progress line and shimmering content placeholders
 - The OfficeMind SVG logo is used for the app and its Windows taskbar/window icon

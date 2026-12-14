@@ -1,5 +1,8 @@
 build/
 builds/
 dist/
+activepieces/
 __pycache__/
 *.egg-info/
+web/node_modules/
+.freebuff/

@@ -30,7 +30,7 @@ from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 from xml.sax.saxutils import escape as _xml_escape
 
-from . import google_sign_in, mcp
+from . import ai, google_sign_in, mcp
 
 TIMEOUT = 15
 MAX_ANSWER = 2000
@@ -257,6 +257,11 @@ PRESETS = (
     {"name": "AI model", "type": "AI provider",
      "description": "OpenAI, Claude, Gemini, Groq, Ollama or your own server.",
      "values": {}},
+    {"name": "NVIDIA NIM", "type": "AI provider",
+     "description": "NVIDIA's hosted models at integrate.api.nvidia.com.",
+     "values": {"api_format": "OpenAI-compatible",
+                "url": "https://integrate.api.nvidia.com/v1",
+                "body": '{\n  "temperature": 1,\n  "top_p": 1,\n  "reasoning_effort": "high"\n}'}},
 )
 
 
@@ -567,24 +572,24 @@ def _calls(type_name: str, action: TestAction, config: dict, values: dict) -> li
     if type_name == "AI provider":
         style = str(config.get("api_format") or "OpenAI-compatible")
         if action.key == "models":
-            path = "/api/tags" if style == "Ollama" else "/models"
-            return [call("List the models", _http("GET", url + path, headers))]
+            return [call("List the models",
+                         _http("GET", ai.models_endpoint(url, style), headers))]
         prompt = values.get("prompt", "Say hello in one line.")
         model = str(config.get("model") or "")
+        # Fields the person typed as JSON, for a service with its own fields.
+        extra = ai.extra_body(config)
         if style == "Anthropic Messages":
-            body = {"model": model, "max_tokens": 32,
+            body = {**extra, "model": model, "max_tokens": 32,
                     "messages": [{"role": "user", "content": prompt}]}
-            return [call("Ask the model", _http("POST", url + "/messages", headers, body))]
-        if style == "Google Gemini":
-            body = {"contents": [{"parts": [{"text": prompt}]}]}
-            return [call("Ask the model",
-                         _http("POST", f"{url}/models/{model}:generateContent", headers, body))]
-        if style == "Ollama":
-            body = {"model": model, "prompt": prompt, "stream": False}
-            return [call("Ask the model", _http("POST", url + "/api/generate", headers, body))]
-        body = {"model": model, "max_tokens": 32,
-                "messages": [{"role": "user", "content": prompt}]}
-        return [call("Ask the model", _http("POST", url + "/chat/completions", headers, body))]
+        elif style == "Google Gemini":
+            body = {**extra, "contents": [{"parts": [{"text": prompt}]}]}
+        elif style == "Ollama":
+            body = {**extra, "model": model, "prompt": prompt, "stream": False}
+        else:
+            body = {**extra, "model": model, "max_tokens": 32,
+                    "messages": [{"role": "user", "content": prompt}]}
+        target = ai.chat_endpoint(url, style, model)
+        return [call("Ask the model", _http("POST", target, headers, body))]
 
     if type_name == "Database":
         connection = str(config.get("connection") or "").strip()
@@ -683,6 +688,83 @@ def _calls(type_name: str, action: TestAction, config: dict, values: dict) -> li
     except ValueError as exc:
         raise ValueError(f"The body is not valid JSON: {exc}") from exc
     return [call("Send your request", _http(method, target, headers, body))]
+
+
+# ------------------------------------------------------------------- snippet
+_SECRET_FIELDS = ("token", "api_key", "password", "sender_password", "client_secret",
+                  "refresh_token", "verify_token", "secret")
+
+
+def _secret_values(config: dict) -> set[str]:
+    return {str(config[key]) for key in _SECRET_FIELDS
+            if str(config.get(key) or "").strip()}
+
+
+def _shown(value, secrets: set[str]) -> str:
+    """A header value with any saved secret replaced by a placeholder."""
+    text = str(value)
+    for secret in secrets:
+        if secret and secret in text:
+            return text.replace(secret, "PASTE_YOUR_KEY_HERE")
+    return text
+
+
+def request_snippet(type_name: str, config: dict, action_key: str = "",
+                    inputs: dict | None = None) -> str:
+    """A ready-to-run ``requests`` example of the call this integration makes.
+
+    Any HTTP API, including one with no preset (an NVIDIA model endpoint, for
+    example), can be copied from here and used in a Code node or another program.
+    The lines come from the same call list as the test, so the address, the headers
+    and the body match what OfficeMind sends. Secrets are left out.
+    """
+    config = config or {}
+    action = action_for(type_name, action_key or default_action(type_name))
+    values = {item.key: str((inputs or {}).get(item.key) or item.default)
+              for item in action.inputs}
+    try:
+        calls = _calls(type_name, action, config, values)
+    except (ValueError, KeyError) as exc:
+        return f"# The request could not be built: {exc}"
+    requests_ = [entry for entry in calls
+                 if entry.get("request", {}).get("kind", "http") == "http"]
+    if not requests_:
+        return "# This integration sends no HTTP request."
+    secrets = _secret_values(config)
+    chunks: list[str] = []
+    many = len(requests_) > 1
+    for index, entry in enumerate(requests_):
+        request = entry["request"]
+        suffix = f"_{index + 1}" if many else ""
+        method = str(request.get("method") or "GET").lower()
+        headers = {str(k): _shown(v, secrets)
+                   for k, v in (request.get("headers") or {}).items()}
+        body = request.get("body")
+        lines = [f"# {entry.get('name', 'Request')}",
+                 f"url{suffix} = {json.dumps(str(request.get('url') or ''))}"]
+        if headers:
+            lines.append(f"headers{suffix} = {json.dumps(headers, indent=4)}")
+        if body not in (None, ""):
+            if isinstance(body, str):
+                lines.append(f"payload{suffix} = {json.dumps(body)}")
+                send = f"data=payload{suffix}"
+            else:
+                lines.append(f"payload{suffix} = {json.dumps(body, indent=4)}")
+                send = f"json=payload{suffix}"
+            pieces = [f"url{suffix}"]
+            if headers:
+                pieces.append(f"headers=headers{suffix}")
+            pieces += [send, "timeout=30"]
+            lines.append(f"response{suffix} = requests.{method}({', '.join(pieces)})")
+        else:
+            pieces = [f"url{suffix}"]
+            if headers:
+                pieces.append(f"headers=headers{suffix}")
+            pieces.append("timeout=30")
+            lines.append(f"response{suffix} = requests.{method}({', '.join(pieces)})")
+        lines.append(f"print(response{suffix}.status_code, response{suffix}.text[:1000])")
+        chunks.append("\n".join(lines))
+    return "import requests\n\n" + "\n\n".join(chunks) + "\n"
 
 
 # --------------------------------------------------------------------- runner

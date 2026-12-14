@@ -85,6 +85,7 @@ class WorkflowListView(QWidget):
     open_requested = Signal(str)       # workflow file name (without .flow)
     delete_requested = Signal(str)     # workflow file name (without .flow)
     new_requested = Signal()
+    ai_requested = Signal()            # build a workflow from a sentence
 
     HEADS = ["Workflow", "Agent", "Employee and job", "Status", "Last run", "Runs", ""]
 
@@ -106,6 +107,10 @@ class WorkflowListView(QWidget):
         titles.addWidget(self.title)
         titles.addWidget(self.subtitle)
         head.addLayout(titles, 1)
+        self.ai_button = IconButton("sparkles", "Build with AI", "outline", 14,
+                                    "Describe the workflow and let the AI build its nodes")
+        self.ai_button.clicked.connect(self.ai_requested.emit)
+        head.addWidget(self.ai_button, 0, Qt.AlignmentFlag.AlignTop)
         self.new_button = IconButton("plus", "New workflow", "primary", 14)
         self.new_button.clicked.connect(self.new_requested.emit)
         head.addWidget(self.new_button, 0, Qt.AlignmentFlag.AlignTop)
@@ -158,6 +163,7 @@ class WorkflowListView(QWidget):
     def set_library(self, library: FlowLibrary | None) -> None:
         self.library = library
         self.new_button.setEnabled(library is not None)
+        self.ai_button.setEnabled(library is not None)
         self.refresh()
 
     def _ordered(self) -> list[dict]:

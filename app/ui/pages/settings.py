@@ -1,11 +1,12 @@
 """Settings: branding, appearance, profile, security, notifications, billing."""
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QInputDialog, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
+    QVBoxLayout, QWidget,
 )
 
 from ...services.branding import (
@@ -83,22 +84,23 @@ class SettingsPage(QWidget):
         self.nav_group.setExclusive(True)
         self.nav_buttons = {}
         self.navigation_captions = []
+        # The workspace first, as in Activepieces: the look, the connections and the
+        # data, then the person's own preferences.
         sections = [
+            ("WORKSPACE", [
+                ("branding", "Branding and Colours", "sparkles", self._branding),
+                ("connections", "Connections", "link", self._connections),
+                ("approvals", "Approvals", "check", lambda: ApprovalsPage(self.workspace)),
+                ("documents", "Documents", "file", DocumentsPage),
+                ("backup", "Workspace & Backup", "archive", self._backup_page),
+                ("channels", "Channels", "mail", self._channels),
+            ]),
             ("PREFERENCES", [
                 ("appearance", "Appearance", "palette", self._appearance),
                 ("profile", "Profile", "user", self._profile),
                 ("security", "Security", "shield", self._security),
                 ("notifications", "Notifications", "bell", self._notifications),
                 ("billing", "Billing", "card", self._billing),
-            ]),
-            ("ORGANISATION", [
-                ("branding", "Branding and Colours", "sparkles", self._branding),
-            ]),
-            ("WORKSPACE", [
-                ("connections", "Connections", "link", self._connections),
-                ("approvals", "Approvals", "check", ApprovalsPage),
-                ("documents", "Documents", "file", DocumentsPage),
-                ("backup", "Workspace & Backup", "archive", self._backup_page),
             ]),
         ]
         page_index = 0
@@ -119,6 +121,7 @@ class SettingsPage(QWidget):
         nav_layout.addStretch()
         root.addWidget(self.stack, 1)
         self.nav_buttons["appearance"].setChecked(True)
+        self.stack.setCurrentIndex(list(self.nav_buttons).index("appearance"))
 
     def _backup_page(self) -> QWidget:
         self.backup_page = BackupPage(self.workspace)
@@ -127,6 +130,10 @@ class SettingsPage(QWidget):
     def _branding(self) -> QWidget:
         self.branding_page = BrandingPage(self.workspace)
         return self.branding_page
+
+    def _channels(self) -> QWidget:
+        self.channels_page = ChannelsPage(self.workspace)
+        return self.channels_page
 
     def set_navigation_collapsed(self, collapsed: bool):
         for button in self.nav_buttons.values():
@@ -240,6 +247,173 @@ class SettingsPage(QWidget):
         c.body.addSpacing(8)
         c.body.addLayout(row)
         return page(c)
+
+
+class ChannelsPage(QWidget):
+    """Email (SMTP / IMAP) and WhatsApp settings, moved here from the AI Agents page.
+
+    One mailbox sets up sending and receiving together. A ready mailbox becomes a
+    workflow node named after the mail service (for example Gmail), and a ready
+    WhatsApp number becomes a WhatsApp node.
+    """
+
+    def __init__(self, workspace=None):
+        super().__init__()
+        self.workspace = workspace
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(16)
+        card = section(
+            "Channels",
+            "One mailbox sends and receives mail for the agents. WhatsApp sends and "
+            "receives messages. Passwords and tokens are kept in this project, encrypted.")
+        self.rows = QVBoxLayout()
+        self.rows.setSpacing(6)
+        card.body.addLayout(self.rows)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        open_button = IconButton("settings", "Open channel settings", "primary", 14)
+        open_button.clicked.connect(self._open)
+        refresh = IconButton("bolt", "Refresh status", "outline", 14)
+        refresh.clicked.connect(self._refresh)
+        buttons.addWidget(open_button)
+        buttons.addWidget(refresh)
+        buttons.addStretch()
+        card.body.addLayout(buttons)
+        tests = QHBoxLayout()
+        tests.setSpacing(8)
+        test_email = IconButton("mail", "Send test email", "outline", 14)
+        test_email.clicked.connect(self._test_email)
+        test_message = IconButton("bell", "Send test WhatsApp message", "outline", 14)
+        test_message.clicked.connect(self._test_message)
+        tests.addWidget(test_email)
+        tests.addWidget(test_message)
+        tests.addStretch()
+        card.body.addLayout(tests)
+        self.test_status = label(
+            "The tests use the saved settings. Save the settings first, then test.",
+            "caption", True)
+        card.body.addWidget(self.test_status)
+        note = label(
+            "After you save a complete mailbox, a node named after the mail service "
+            "(for example Gmail) appears in the workflow node list. A ready WhatsApp number "
+            "adds a WhatsApp node. Endpoints that still need your details open on the "
+            "canvas when the AI builds a workflow.", "caption", True)
+        card.body.addWidget(note)
+        outer.addWidget(page(card))
+        self._refresh()
+
+    def _store(self):
+        from ...agents.store import OrgStore
+        if self.workspace is not None:
+            return OrgStore(Path(self.workspace.folder("agents")) / "agents.db")
+        from .agents import default_store_path
+        return OrgStore(default_store_path())
+
+    def _refresh(self) -> None:
+        while self.rows.count():
+            item = self.rows.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.cfg = None
+        try:
+            from ...agents import channels
+            store = self._store()
+            try:
+                cfg = channels.ChannelConfig.load(store, workspace=self.workspace)
+            finally:
+                store.close()
+        except Exception as exc:            # a project with no staff file yet
+            self.rows.addWidget(label(f"Channel settings could not be read: {exc}", "caption", True))
+            return
+        self.cfg = cfg
+        service = cfg.mail_provider or "No mail service chosen"
+        for title, on, detail in (
+                ("Email out (SMTP)", cfg.can_send_email, cfg.smtp_host or "not set"),
+                ("Email in (IMAP)", cfg.can_receive_email, cfg.imap_host or "not set"),
+                ("WhatsApp", cfg.can_use_whatsapp, cfg.whatsapp_phone_id or "not set"),
+                ("Custom messaging", cfg.can_use_custom_messaging, "chosen on the Integrations page")):
+            r = QHBoxLayout()
+            r.addWidget(label(title, "h3"), 1)
+            r.addWidget(label(detail, "caption", True))
+            r.addWidget(Badge("On" if on else "Not set", "ok" if on else "neutral"))
+            holder = QWidget()
+            holder.setLayout(r)
+            self.rows.addWidget(holder)
+        self.rows.addWidget(label(f"Mail service: {service}", "caption", True))
+        problems = cfg.mail_problems()
+        if problems:
+            self.rows.addWidget(label("Mail is not ready: " + " ".join(problems), "caption", True))
+
+    def _open(self) -> None:
+        from .agents_dialogs import ChannelsDialog
+        store = self._store()
+        try:
+            ChannelsDialog(store, self, workspace=self.workspace).exec()
+        finally:
+            store.close()
+        self._refresh()
+
+    # -- tests ---------------------------------------------------------------
+    def _test_email(self) -> None:
+        cfg = getattr(self, "cfg", None)
+        if cfg is None:
+            self.test_status.setText("Save the channel settings first, then test.")
+            return
+        default = cfg.mail_from or cfg.smtp_user or cfg.imap_user
+        address, ok = QInputDialog.getText(
+            self, "Send test email", "Send the test email to (for example your own Gmail address):",
+            QLineEdit.EchoMode.Normal, default)
+        if not ok or not address.strip():
+            return
+        self._run_test("mail", cfg, address.strip())
+
+    def _test_message(self) -> None:
+        cfg = getattr(self, "cfg", None)
+        if cfg is None:
+            self.test_status.setText("Save the channel settings first, then test.")
+            return
+        address, ok = QInputDialog.getText(
+            self, "Send test message", "Send the test message to this phone number "
+            "(with the country code, for example 265991234567):",
+            QLineEdit.EchoMode.Normal, "")
+        if not ok or not address.strip():
+            return
+        self._run_test("message", cfg, address.strip())
+
+    def _run_test(self, kind: str, cfg, address: str) -> None:
+        self.test_status.setText("Testing…")
+        self.test_worker = ChannelTestWorker(kind, cfg, address, self)
+        self.test_worker.done.connect(self._test_done)
+        self.test_worker.start()
+
+    def _test_done(self, result: dict) -> None:
+        lines = list(result.get("lines") or [])
+        self.test_status.setText(" ".join(lines))
+        title = "Test worked" if result.get("ok") else "Test did not work"
+        if result.get("ok"):
+            QMessageBox.information(self, title, "\n".join(lines))
+        else:
+            QMessageBox.warning(self, title, "\n".join(lines))
+
+
+class ChannelTestWorker(QThread):
+    """Runs a mail or message test off the window, so the app never freezes."""
+
+    done = Signal(dict)
+
+    def __init__(self, kind: str, cfg, address: str, parent=None):
+        super().__init__(parent)
+        self.kind, self.cfg, self.address = kind, cfg, address
+
+    def run(self) -> None:
+        from ...agents import channels
+        try:
+            result = (channels.test_mail(self.cfg, self.address) if self.kind == "mail"
+                      else channels.test_message(self.cfg, self.address))
+        except Exception as exc:            # noqa: BLE001 - shown in the Settings page
+            result = {"ok": False, "lines": [f"The test failed: {exc}"]}
+        self.done.emit(result)
 
 
 COLOR_LABELS = {

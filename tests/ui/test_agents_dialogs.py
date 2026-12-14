@@ -19,7 +19,8 @@ class ChannelsDialogTests(unittest.TestCase):
     def setUp(self):
         self.store = OrgStore()
         self.addCleanup(self.store.close)
-        patcher = patch.object(ChannelConfig, "load", side_effect=lambda _store: ChannelConfig())
+        patcher = patch.object(ChannelConfig, "load",
+                               side_effect=lambda _store, **_kw: ChannelConfig())
         patcher.start()
         self.addCleanup(patcher.stop)
         self.dialog = ChannelsDialog(self.store)
@@ -31,6 +32,15 @@ class ChannelsDialogTests(unittest.TestCase):
             [self.dialog.tabs.tabText(i) for i in range(self.dialog.tabs.count())],
             ["1. Email out", "2. Email in", "3. Messaging"],
         )
+
+    def test_mail_preset_fills_both_sides(self):
+        index = self.dialog.provider.findData("Gmail")
+        self.dialog.provider.setCurrentIndex(index)
+        self.assertEqual(self.dialog.fields["smtp_host"].text(), "smtp.gmail.com")
+        self.assertEqual(self.dialog.fields["imap_host"].text(), "imap.gmail.com")
+        self.assertEqual(self.dialog.smtp_port.value(), 587)
+        self.assertEqual(self.dialog.imap_port.value(), 993)
+        self.assertTrue(self.dialog.provider_help.text())
 
     def test_settings_from_each_tab_are_saved(self):
         self.dialog.fields["smtp_host"].setText("smtp.example.test")

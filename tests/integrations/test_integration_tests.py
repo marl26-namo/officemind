@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from app.services.integration_tests import (
-    ACTIONS, PRESETS, actions_for_test, default_action, run_test,
+    ACTIONS, PRESETS, actions_for_test, default_action, request_snippet, run_test,
 )
 from app.services.integrations import INTEGRATION_TYPES
 
@@ -308,7 +308,29 @@ class OtherSystemsTests(unittest.TestCase):
                                  "api_format": "Ollama"}, "models", {}, transport=transport)
         self.assertEqual(transport.calls[0]["url"], "http://localhost:11434/api/tags")
 
-    def test_anthropic_key_uses_its_own_header(self):
+    def test_a_full_model_address_is_not_doubled(self):
+        transport = FakeTransport(body={"choices": []})
+        run_test("AI provider", {"url": "https://integrate.api.nvidia.com/v1/chat/completions",
+                                 "model": "thinkingmachines/inkling-2-mini",
+                                 "api_key": "nvapi-secret"}, "generate", {}, transport=transport)
+        self.assertEqual(transport.calls[0]["url"],
+                         "https://integrate.api.nvidia.com/v1/chat/completions")
+        self.assertEqual(transport.calls[0]["headers"]["Authorization"], "Bearer nvapi-secret")
+
+    def test_own_request_fields_reach_the_test_request(self):
+        transport = FakeTransport(body={"choices": []})
+        run_test("AI provider", {"url": "https://integrate.api.nvidia.com/v1",
+                                 "model": "m", "body": '{"reasoning_effort": "high"}'},
+                 "generate", {}, transport=transport)
+        self.assertEqual(transport.calls[0]["body"]["reasoning_effort"], "high")
+
+    def test_the_nvidia_preset_uses_the_openai_style(self):
+        preset = next(p for p in PRESETS if p["name"] == "NVIDIA NIM")
+        self.assertEqual(preset["type"], "AI provider")
+        self.assertEqual(preset["values"]["url"], "https://integrate.api.nvidia.com/v1")
+        self.assertIn("reasoning_effort", preset["values"]["body"])
+
+    def test_the_anthropic_key_uses_its_own_header(self):
         transport = FakeTransport(body={"content": []})
         run_test("AI provider", {"api_format": "Anthropic Messages", "url": "https://api.anthropic.com/v1",
                                  "model": "claude", "api_key": "sk-ant"}, "generate", {}, transport=transport)
@@ -331,6 +353,24 @@ class OtherSystemsTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(transport.calls, [])
         self.assertIn("JSON", result["steps"][-1]["detail"])
+
+    def test_the_request_code_is_ready_to_run_with_requests(self):
+        code = request_snippet("AI provider", {
+            "url": "https://integrate.api.nvidia.com/v1", "model": "thinkingmachines/inkling-2-mini",
+            "api_key": "nvapi-secret", "body": '{"temperature": 1}'}, "generate")
+        self.assertTrue(code.startswith("import requests"))
+        self.assertIn('"https://integrate.api.nvidia.com/v1/chat/completions"', code)
+        self.assertIn("requests.post(", code)
+        self.assertIn("Bearer PASTE_YOUR_KEY_HERE", code)
+        self.assertIn('"temperature": 1', code)
+        self.assertNotIn("nvapi-secret", code)
+        compile(code, "snippet", "exec")
+
+    def test_the_request_code_for_a_plain_get(self):
+        code = request_snippet("REST API", {"url": "https://api.example.com/v1"}, "ping")
+        self.assertIn('"https://api.example.com/v1"', code)
+        self.assertIn("requests.get(url", code)
+        compile(code, "snippet", "exec")
 
     def test_webhook_receiving_path_needs_no_call(self):
         result = run_test("Webhook", {"direction": "Incoming (trigger)", "path": "/hooks/orders"},

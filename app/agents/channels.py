@@ -28,7 +28,73 @@ from .store import OrgStore, normalize_email
 
 GRAPH_URL = "https://graph.facebook.com/v20.0"
 MAX_ATTEMPTS = 3
+
+# Mail services people use most. A preset fills the servers, ports and security so
+# one click sets up sending (SMTP) and receiving (IMAP) for the same mailbox.
+MAIL_PROVIDERS: dict[str, dict] = {
+    "Gmail": {
+        "smtp_host": "smtp.gmail.com", "smtp_port": 587, "smtp_security": "starttls",
+        "imap_host": "imap.gmail.com", "imap_port": 993, "imap_security": "ssl",
+        "help": "Turn on 2-Step Verification in your Google Account, then create an App "
+                "password (Security → App passwords). Use that 16-letter password for both "
+                "SMTP and IMAP. Your normal Google password will not work.",
+    },
+    "Google Workspace": {
+        "smtp_host": "smtp.gmail.com", "smtp_port": 587, "smtp_security": "starttls",
+        "imap_host": "imap.gmail.com", "imap_port": 993, "imap_security": "ssl",
+        "help": "Same servers as Gmail. If the administrator turned 2-Step Verification off, "
+                "the app password cannot be made; ask the administrator to allow SMTP and IMAP.",
+    },
+    "Outlook / Microsoft 365": {
+        "smtp_host": "smtp.office365.com", "smtp_port": 587, "smtp_security": "starttls",
+        "imap_host": "outlook.office365.com", "imap_port": 993, "imap_security": "ssl",
+        "help": "Microsoft removed password sign-in for many mailboxes. If the login fails, "
+                "the mailbox needs an app password or OAuth from the administrator.",
+    },
+    "Yahoo Mail": {
+        "smtp_host": "smtp.mail.yahoo.com", "smtp_port": 465, "smtp_security": "ssl",
+        "imap_host": "imap.mail.yahoo.com", "imap_port": 993, "imap_security": "ssl",
+        "help": "Make an App password in Yahoo Account Security, then use it here.",
+    },
+    "iCloud Mail": {
+        "smtp_host": "smtp.mail.me.com", "smtp_port": 587, "smtp_security": "starttls",
+        "imap_host": "imap.mail.me.com", "imap_port": 993, "imap_security": "ssl",
+        "help": "Make an App-specific password in your Apple Account, then use it here.",
+    },
+    "Zoho Mail": {
+        "smtp_host": "smtp.zoho.com", "smtp_port": 465, "smtp_security": "ssl",
+        "imap_host": "imap.zoho.com", "imap_port": 993, "imap_security": "ssl",
+        "help": "Use an App-specific password from Zoho Accounts, not the login password.",
+    },
+    "Fastmail": {
+        "smtp_host": "smtp.fastmail.com", "smtp_port": 465, "smtp_security": "ssl",
+        "imap_host": "imap.fastmail.com", "imap_port": 993, "imap_security": "ssl",
+        "help": "Make an App password in Fastmail Settings → Privacy and Security.",
+    },
+    "Proton Mail (Bridge)": {
+        "smtp_host": "127.0.0.1", "smtp_port": 1025, "smtp_security": "starttls",
+        "imap_host": "127.0.0.1", "imap_port": 1143, "imap_security": "starttls",
+        "help": "Start the Proton Mail Bridge app on this computer first. The Bridge shows the "
+                "username and password to use here.",
+    },
+    "My own mail server": {
+        "smtp_host": "", "smtp_port": 587, "smtp_security": "starttls",
+        "imap_host": "", "imap_port": 993, "imap_security": "ssl",
+        "help": "Type the server names your mail host gave you. Port 465 is usually SSL, "
+                "port 587 is STARTTLS, port 143 is STARTTLS and port 993 is SSL.",
+    },
+}
+
+
+def provider_names() -> list[str]:
+    return list(MAIL_PROVIDERS)
+
+
+def provider_preset(name: str) -> dict:
+    """Server settings for a named mail service (a copy, so edits stay local)."""
+    return dict(MAIL_PROVIDERS.get(name) or {})
 SECRET_NAMES = {"smtp_password": "OFFICEMIND_SMTP_PASSWORD", "imap_password": "OFFICEMIND_IMAP_PASSWORD",
+                "approvals_password": "OFFICEMIND_APPROVALS_PASSWORD",
                 "whatsapp_token": "OFFICEMIND_WHATSAPP_TOKEN",
                 "whatsapp_app_secret": "OFFICEMIND_WHATSAPP_APP_SECRET",
                 "whatsapp_verify_token": "OFFICEMIND_WHATSAPP_VERIFY_TOKEN"}
@@ -36,6 +102,15 @@ SECRET_NAMES = {"smtp_password": "OFFICEMIND_SMTP_PASSWORD", "imap_password": "O
 
 class DeliveryError(RuntimeError):
     pass
+
+
+_ADDRESS = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def email_address(value: str) -> str:
+    """The address inside a header value, or '' when it is not a full email address."""
+    address = parseaddr(str(value or ""))[1].strip()
+    return address if _ADDRESS.match(address) else ""
 
 
 # ----------------------------------------------------- custom messaging channels
@@ -86,6 +161,7 @@ def send_via_integration(integration_id: str, address: str, body: str,
         import base64
         raw = f"{cfg.get('username', '')}:{cfg.get('password', '')}".encode()
         headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+    headers.setdefault("User-Agent", "OfficeMind")     # some firewalls refuse unnamed clients
     request = urllib.request.Request(url, data=payload.encode("utf-8"), headers=headers,
                                      method=cfg.get("method") or "POST")
     try:
@@ -110,6 +186,8 @@ class ChannelConfig:
     imap_port: int = 993
     imap_user: str = ""
     imap_folder: str = "INBOX"
+    imap_security: str = "ssl"           # ssl (port 993) | starttls (port 143)
+    mail_provider: str = ""              # which preset filled the servers
     require_mail_auth: bool = True        # reject mail without SPF/DKIM pass
     whatsapp_phone_id: str = ""
     messaging_integration_id: str = ""    # custom "Messaging channel" integration used for sending
@@ -118,11 +196,20 @@ class ChannelConfig:
     secrets: dict[str, str] = field(default_factory=dict)
 
     KEYS = ("smtp_host", "smtp_port", "smtp_security", "smtp_user", "mail_from", "imap_host",
-            "imap_port", "imap_user", "imap_folder", "require_mail_auth", "whatsapp_phone_id", "messaging_integration_id",
+            "imap_port", "imap_user", "imap_folder", "imap_security", "mail_provider",
+            "require_mail_auth", "whatsapp_phone_id", "messaging_integration_id",
             "webhook_host", "webhook_port")
 
     @classmethod
-    def load(cls, store: OrgStore, secret_getter: Callable[[str], str | None] | None = None) -> "ChannelConfig":
+    def load(cls, store: OrgStore, secret_getter: Callable[[str], str | None] | None = None,
+             workspace=None) -> "ChannelConfig":
+        """Read the channel settings.
+
+        With a ``workspace``, the passwords and tokens come from the project itself
+        (``credentials/channels.json``, encrypted), so a backup carries them. Without one,
+        or when a value is still missing, the old places are used: an environment variable
+        or Windows Credential Manager.
+        """
         cfg = cls()
         for key in cls.KEYS:
             raw = store.get_setting(f"channel.{key}", "")
@@ -131,9 +218,22 @@ class ChannelConfig:
             default = getattr(cfg, key)
             setattr(cfg, key, (raw == "1") if isinstance(default, bool)
                     else int(raw) if isinstance(default, int) else raw)
+        project = ChannelSecrets(workspace).all() if workspace is not None else {}
         getter = secret_getter or _default_secret_getter
-        cfg.secrets = {k: (getter(env) or "") for k, env in SECRET_NAMES.items()}
+        cfg.secrets = {k: str(project.get(k) or (getter(env) or ""))
+                       for k, env in SECRET_NAMES.items()}
         return cfg
+
+    def apply_provider(self, name: str) -> None:
+        """Fill the mail servers from a preset (Gmail, Outlook, Yahoo ...)."""
+        preset = provider_preset(name)
+        if not preset:
+            return
+        self.mail_provider = name
+        for key in ("smtp_host", "smtp_port", "smtp_security", "imap_host", "imap_port",
+                    "imap_security"):
+            if key in preset and preset[key] not in ("", None):
+                setattr(self, key, preset[key])
 
     def save(self, store: OrgStore) -> None:
         for key in self.KEYS:
@@ -143,6 +243,27 @@ class ChannelConfig:
     @property
     def can_send_email(self) -> bool:
         return bool(self.smtp_host and (self.mail_from or self.smtp_user))
+
+    @property
+    def can_send_and_receive_email(self) -> bool:
+        return self.can_send_email and self.can_receive_email
+
+    def mail_problems(self) -> list[str]:
+        """What still stops mail from working, in words a person can act on."""
+        out = []
+        if not self.smtp_host:
+            out.append("Choose a mail service or type the SMTP server to send mail.")
+        if not (self.mail_from or self.smtp_user):
+            out.append("Enter the address agents send from, or the SMTP user.")
+        if self.smtp_host and not self.secrets.get("smtp_password"):
+            out.append("Save the SMTP password or app password.")
+        if not self.imap_host:
+            out.append("Type the IMAP server to receive mail.")
+        if not self.imap_user:
+            out.append("Enter the IMAP user (the mailbox agents read).")
+        if self.imap_host and not self.secrets.get("imap_password"):
+            out.append("Save the IMAP password or app password.")
+        return out
 
     @property
     def can_receive_email(self) -> bool:
@@ -167,6 +288,48 @@ def _default_secret_getter(name: str) -> str | None:
         return get_provider_key(name)
     except Exception:
         return None
+
+
+class ChannelSecrets:
+    """Channel passwords and tokens kept in the project, so a backup carries them.
+
+    One encrypted record, ``credentials/channels.json``, holds every channel secret.
+    It is sealed with the project key like the ``.flow`` files, so it is only readable
+    while the project is open and it travels in its ``.omb`` backup.
+    """
+
+    RECORD = "channels"
+
+    def __init__(self, workspace):
+        from ..services.datastore import RecordStore
+        self.workspace = workspace
+        self.store = RecordStore(workspace, "credentials")
+
+    def all(self) -> dict[str, str]:
+        record = self.store.get(self.RECORD) if self.workspace is not None else None
+        secrets = (record or {}).get("secrets") if isinstance(record, dict) else None
+        return {str(k): str(v) for k, v in (secrets or {}).items() if v}
+
+    def get(self, key: str) -> str:
+        return self.all().get(key, "")
+
+    def save(self, values: dict) -> None:
+        """Store the given secrets. An empty value keeps the saved one."""
+        if self.workspace is None:
+            raise ValueError("Open a project before saving channel secrets.")
+        merged = self.all()
+        merged.update({str(k): str(v) for k, v in (values or {}).items() if str(v or "")})
+        self.store.put({"id": self.RECORD, "kind": "channel-secrets", "secrets": merged})
+
+    def forget(self, key: str) -> None:
+        if self.workspace is None:
+            return
+        merged = self.all()
+        merged.pop(key, None)
+        self.store.put({"id": self.RECORD, "kind": "channel-secrets", "secrets": merged})
+
+    def names(self) -> list[str]:
+        return sorted(self.all())
 
 
 # ===================================================================== inbound email
@@ -255,10 +418,13 @@ def parse_whatsapp_payload(payload: dict[str, Any]) -> list[Inbound]:
 
 # ===================================================================== outbound
 def send_email_smtp(cfg: ChannelConfig, address: str, subject: str, body: str,
-                    attachments: list[str]) -> None:
+                    attachments: list[str], html: str = "") -> None:
+    """Plain text, plus an optional HTML part (used for approval buttons)."""
     msg = EmailMessage()
     msg["From"], msg["To"], msg["Subject"] = cfg.mail_from or cfg.smtp_user, address, subject or "OfficeMind"
     msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
     for path in attachments:
         file = Path(path)
         if not file.is_file():
@@ -301,6 +467,78 @@ def send_whatsapp_cloud(cfg: ChannelConfig, address: str, body: str, opener=urll
         raise DeliveryError(f"WhatsApp: {exc}") from exc
 
 
+def test_mail(cfg: ChannelConfig, address: str = "", send=None,
+              connect: Callable[..., Any] = imaplib.IMAP4_SSL) -> dict:
+    """Try the saved mailbox: send one test email and log in to IMAP.
+
+    Returns ``{"ok": bool, "lines": [words a person can read]}``. A failure in one part
+    still tries the other part, so the person sees every problem at once.
+    """
+    address = str(address or cfg.mail_from or cfg.smtp_user or "").strip()
+    lines: list[str] = []
+    ok = True
+    send = send or (lambda c, a, s, b: send_email_smtp(c, a, s, b, []))
+    if not address:
+        ok = False
+        lines.append("Enter the address that receives the test email.")
+    elif cfg.can_send_email:
+        try:
+            send(cfg, address, "OfficeMind test email",
+                 "This is a test email from OfficeMind. If you see it, sending works.")
+            lines.append(f"Test email sent to {address}.")
+        except DeliveryError as exc:
+            ok = False
+            lines.append(f"Sending failed: {exc}")
+    else:
+        ok = False
+        problems = cfg.mail_problems() or ["Enter the SMTP server and the sender address."]
+        lines.append("Sending is not ready: " + " ".join(problems))
+    if cfg.can_receive_email:
+        box = None
+        try:
+            box = open_imap(cfg, connect)
+            box.login(cfg.imap_user, cfg.secrets.get("imap_password", ""))
+            box.select(cfg.imap_folder or "INBOX")
+            lines.append(f"Reading works: logged in to {cfg.imap_host}.")
+        except Exception as exc:                # noqa: BLE001 - shown as a test line
+            ok = False
+            lines.append(f"Reading failed: {exc}")
+        finally:
+            if box is not None:
+                try:
+                    box.logout()
+                except Exception:
+                    pass
+    elif cfg.imap_host:
+        ok = False
+        lines.append("Reading is not ready: enter the IMAP user and save its password.")
+    return {"ok": ok, "lines": lines or ["No mailbox is set up yet."]}
+
+
+def test_message(cfg: ChannelConfig, address: str = "",
+                 send=None) -> dict:
+    """Send one test message through WhatsApp or the custom messaging channel."""
+    address = str(address or "").strip()
+    if not address:
+        return {"ok": False, "lines": ["Enter the phone number that receives the test message."]}
+    if send is None:
+        if cfg.can_use_custom_messaging:
+            send = lambda a, b: send_via_integration(cfg.messaging_integration_id, a, b)
+        elif cfg.can_use_whatsapp:
+            send = lambda a, b: send_whatsapp_cloud(cfg, a, b)
+        else:
+            return {"ok": False, "lines": ["Messaging is not ready: add the WhatsApp phone "
+                                            "number ID and token, or choose a messaging "
+                                            "integration."]}
+    try:
+        send(address, "OfficeMind test message. If you see it, messaging works.")
+    except DeliveryError as exc:
+        return {"ok": False, "lines": [f"Sending failed: {exc}"]}
+    except Exception as exc:                    # noqa: BLE001 - shown as a test line
+        return {"ok": False, "lines": [f"Sending failed: {exc}"]}
+    return {"ok": True, "lines": [f"Test message sent to {address}."]}
+
+
 class Dispatcher:
     """Sends queued outbox rows; failures retry with a growing delay, then stay 'failed'."""
 
@@ -331,11 +569,129 @@ class Dispatcher:
 
 
 # ===================================================================== IMAP polling
+def open_imap(cfg: ChannelConfig, connect: Callable[..., Any] = imaplib.IMAP4_SSL):
+    """An IMAP connection with the security the person chose (SSL or STARTTLS)."""
+    if str(cfg.imap_security).lower() == "starttls":
+        box = imaplib.IMAP4(cfg.imap_host, cfg.imap_port)
+        box.starttls(context=ssl.create_default_context())
+        return box
+    return connect(cfg.imap_host, cfg.imap_port)
+
+
+def _as_bytes(value) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    return str(value).encode("utf-8", "replace")
+
+
+def idle_wait(cfg: ChannelConfig, seconds: int = 25,
+              connect: Callable[..., Any] = imaplib.IMAP4_SSL) -> str:
+    """Wait on the server with IMAP IDLE until new mail arrives.
+
+    Returns ``"new"`` when the server reports a new message, ``"timeout"`` when the
+    wait ended with no change, and ``"unsupported"`` when the server or the library
+    cannot idle. The caller then keeps polling, so mail still arrives on every
+    provider. Never raises.
+    """
+    if not cfg.can_receive_email:
+        return "unsupported"
+    box = None
+    try:
+        box = open_imap(cfg, connect)
+        box.login(cfg.imap_user, cfg.secrets["imap_password"])
+        box.select(cfg.imap_folder or "INBOX")
+        tag = box._new_tag()                  # noqa: SLF001 - imaplib has no idle()
+        box.send(tag + b" IDLE\r\n")
+        answer = box.readline()
+        if answer is None or b"idling" not in _as_bytes(answer).lower():
+            return "unsupported"
+        sock = box.sock
+        previous = sock.gettimeout()
+        sock.settimeout(max(1, int(seconds)))
+        try:
+            while True:
+                line = box.readline()
+                if not line:
+                    return "timeout"
+                text = _as_bytes(line).upper()
+                if b"EXISTS" in text or b"RECENT" in text or b"FETCH" in text:
+                    return "new"
+        except OSError:                       # includes socket.timeout
+            return "timeout"
+        finally:
+            sock.settimeout(previous)
+    except Exception:                         # noqa: BLE001 - polling is the fallback
+        return "unsupported"
+    finally:
+        if box is not None:
+            try:
+                box.send(b"DONE\r\n")
+                box.logout()
+            except Exception:
+                pass
+
+
+def fetch_mail(cfg: ChannelConfig, limit: int = 10, unread_only: bool = True,
+               mark_read: bool = True, folder: str = "",
+               connect: Callable[..., Any] = imaplib.IMAP4_SSL) -> list[dict]:
+    """Read messages from the project mailbox for a workflow step.
+
+    Returns plain dicts, so the result can be written into a run record or a
+    ``{{mail}}`` template. Attachments are listed by name only.
+    """
+    box = open_imap(cfg, connect)
+    out: list[dict] = []
+    try:
+        box.login(cfg.imap_user, cfg.secrets["imap_password"])
+        box.select(folder or cfg.imap_folder or "INBOX")
+        _, data = box.search(None, "UNSEEN" if unread_only else "ALL")
+        numbers = data[0].split()[-max(1, int(limit)):]
+        for number in numbers:
+            _, parts = box.fetch(number, "(BODY.PEEK[])")
+            raw = parts[0][1]
+            msg = message_from_bytes(raw, policy=policy.default)
+            part = msg.get_body(preferencelist=("plain", "html"))
+            text = part.get_content() if part else ""
+            if part is not None and part.get_content_type() == "html":
+                text = re.sub(r"<[^>]+>", " ", re.sub(
+                    r"(?is)<(script|style).*?</\1>|<br\s*/?>|</p>", "\n", text))
+            out.append({
+                "from": normalize_email(parseaddr(str(msg.get("From", "")))[1]),
+                "to": normalize_email(parseaddr(str(msg.get("To", "")))[1]),
+                "subject": str(msg.get("Subject", "")).strip(),
+                "date": str(msg.get("Date", "")).strip(),
+                "text": split_quoted(text)[0],
+                "external_id": str(msg.get("Message-ID", "")).strip(),
+                "attachments": [p.get_filename() for p in msg.iter_attachments() if p.get_filename()],
+            })
+            if mark_read:
+                box.store(number, "+FLAGS", "\\Seen")
+    finally:
+        try:
+            box.logout()
+        except Exception:
+            pass
+    return out
+
+
+def load_from_workspace(workspace) -> ChannelConfig:
+    """The channel settings of a project, for a workflow run (mail steps use them)."""
+    if workspace is None:
+        return ChannelConfig()
+    from .store import OrgStore
+    database = Path(workspace.path) / "agents" / "agents.db"
+    store = OrgStore(database) if database.exists() else OrgStore(":memory:")
+    try:
+        return ChannelConfig.load(store, workspace=workspace)
+    finally:
+        store.close()
+
+
 def poll_imap(cfg: ChannelConfig, handle: Callable[[Inbound], None], store: OrgStore,
               connect: Callable[..., Any] = imaplib.IMAP4_SSL) -> int:
     """Fetch unseen mail, hand each to ``handle`` and mark it read. Returns messages handled."""
     handled = 0
-    box = connect(cfg.imap_host, cfg.imap_port)
+    box = open_imap(cfg, connect)
     try:
         box.login(cfg.imap_user, cfg.secrets["imap_password"])
         box.select(cfg.imap_folder)

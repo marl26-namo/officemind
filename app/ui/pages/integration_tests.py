@@ -10,13 +10,13 @@ import json
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
-    QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QMenu, QMessageBox,
+    QPlainTextEdit, QVBoxLayout, QWidget,
 )
 
 from ...services.google_sign_in import parse_scopes
 from ...services.integration_tests import (
-    PRESETS, actions_for_test, default_action, run_test,
+    PRESETS, actions_for_test, default_action, request_snippet, run_test,
 )
 from ...services.integrations import IntegrationError
 from ..google_sign_in_dialog import sign_in_with_google
@@ -146,6 +146,19 @@ class IntegrationTestPage(QWidget):
         self.answer.setMinimumHeight(150)
         self.answer.setPlaceholderText("The system's answer appears here after a test.")
         results.body.addWidget(self.answer, 1)
+        results.body.addWidget(label("REST API CONFIGURATION", "section"))
+        results.body.addWidget(label(
+            "The same call as Python with requests. Copy it into a Code node or another "
+            "program. Your key is replaced by a placeholder.", "caption", True))
+        self.snippet = QPlainTextEdit()
+        self.snippet.setReadOnly(True)
+        self.snippet.setMinimumHeight(160)
+        self.snippet.setPlaceholderText(
+            "Pick an integration to see the request as Python code.")
+        results.body.addWidget(self.snippet, 1)
+        self.copy_button = IconButton("code", "Copy request code", "", 13)
+        self.copy_button.clicked.connect(self.copy_snippet)
+        results.body.addWidget(self.copy_button, 0)
         self.columns.addWidget(results, 1)
 
         root = QVBoxLayout(self)
@@ -187,6 +200,7 @@ class IntegrationTestPage(QWidget):
             self.signin_button.hide()
             self.action.clear()
             self._action_changed()
+            self.refresh_snippet()
             return
         self.target_note.setText(record.get("description") or f"{record['type']} integration.")
         self.target_note.show()
@@ -258,6 +272,25 @@ class IntegrationTestPage(QWidget):
                 edit.setMaximumHeight(120)
             self.inputs_form.addRow(item.label, edit)
             self.inputs[item.key] = edit
+        self.refresh_snippet()
+
+    # ----------------------------------------------------------- snippet
+    def refresh_snippet(self) -> None:
+        """Show the request of the chosen test as Python requests code."""
+        record = self.record()
+        if record is None:
+            self.snippet.setPlainText("")
+            return
+        self.snippet.setPlainText(request_snippet(
+            record["type"], record.get("config") or {},
+            self.action.currentData() or default_action(record["type"])))
+
+    def copy_snippet(self) -> None:
+        text = self.snippet.toPlainText()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self.copy_button.setText("Copied")
 
     # -------------------------------------------------------------- run
     def snapshot(self) -> dict:

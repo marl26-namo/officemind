@@ -17,21 +17,26 @@ from .pages.assistant import AssistantPage
 from .pages.builder import BuilderPage
 from .pages.dashboard import DashboardPage
 from .pages.integration_tests import IntegrationTestPage
-from .pages.logs import LogsPage
+from .pages.library import LibraryPage
 from .pages.marketplace import MarketplacePage
+from .pages.runs import RunsPage
 from .pages.settings import SettingsPage
+from .pages.tools_page import ToolsPage
+from .scheduler import Scheduler
 from .theme import stylesheet, theme
 from .widgets import Avatar, FadeStackedWidget, IconButton, LogoMark, NavButton, label
 
 NAV = [
     ("WORKSPACE", [("dashboard", "Overview", "grid"),
-                   ("builder", "Workflows", "workflow")]),
+                   ("builder", "Workflows", "workflow"),
+                   ("library", "Library", "folder")]),
+    ("AUTOMATION", [("logs", "Executions", "list"),
+                    ("actions", "Action Centre", "check")]),
+    ("CONNECT", [("marketplace", "Integrations", "plug"),
+                  ("tests", "Test connections", "bolt"),
+                  ("tools", "Tools", "code")]),
     ("AI STUDIO", [("assistant", "AI Assistant", "sparkles"),
                    ("agents", "AI Agents", "users")]),
-    ("CONNECT", [("marketplace", "Integrations", "plug"),
-                  ("tests", "Test connections", "bolt")]),
-    ("OPERATIONS", [("actions", "Action Centre", "check"),
-                    ("logs", "Executions", "list")]),
 ]
 
 
@@ -190,22 +195,37 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
 
+        # One queue and its workers for the whole window: the Executions screen can
+        # retry and stop what it shows, and environment variables reach a run.
+        self.execution_manager = self._start_execution_manager(workspace)
+        # The listeners: webhooks, the mailbox, database and folder watchers and the clock.
+        self.automation = self._start_automation(workspace, self.execution_manager)
         self.pages: dict[str, QWidget] = {}
         self.stack = FadeStackedWidget()
         for key, build in [("dashboard", DashboardPage),
                            ("builder", lambda: BuilderPage(workspace)),
-                           ("assistant", AssistantPage),
+                           ("library", lambda: LibraryPage(workspace)),
+                           ("assistant", lambda: AssistantPage(workspace)),
                            ("agents", lambda: AgentsPage(workspace=workspace)),
                            ("marketplace", MarketplacePage),
                            ("actions", ActionCentrePage),
                            ("tests", IntegrationTestPage),
-                           ("logs", LogsPage)]:
+                           ("tools", lambda: ToolsPage(workspace)),
+                           ("logs", lambda: RunsPage(workspace, self.execution_manager,
+                                                     getattr(self, "automation", None)))]:
             self.pages[key] = build()
             self.stack.addWidget(self.pages[key])
+        self.pages["logs"].open_flow_requested.connect(self._open_workflow_by_id)
+        self.pages["library"].open_workflow_requested.connect(self._open_workflow)
         self.pages["builder"].open_agents_requested.connect(lambda: self.go("agents"))
+        self.pages["builder"].ai_build_requested.connect(self._build_workflow_with_ai)
         self.pages["assistant"].open_operations.connect(self._open_operation)
+        self.pages["assistant"].flow_ready.connect(self._open_ai_flow)
+        self.pages["assistant"].agents_requested.connect(lambda: self.go("agents"))
         self.pages["agents"].sync_org()
         self.pages["agents"].edit_workflows_requested.connect(self._edit_agent_workflow)
+        if hasattr(self.pages["builder"], "set_automation"):
+            self.pages["builder"].set_automation(self.automation)
         self.settings_page = SettingsPage(workspace)
         if hasattr(self.settings_page, "backup_page"):
             self.settings_page.backup_page.switch_workspace.connect(self.workspace_switch_requested)
@@ -229,8 +249,23 @@ class MainWindow(QMainWindow):
         theme.changed.connect(self._on_theme)
         self._on_theme("dark")
         self.go("dashboard")
+        self.scheduler = Scheduler(workspace, parent=self)
+        self.scheduler.ticked.connect(self._on_scheduled)
+        self.scheduler.start()
         self.loading_overlay = StartupLoader(self.stack)
         QTimer.singleShot(0, self.loading_overlay.start)
+
+    def _on_scheduled(self, result: dict) -> None:
+        """Show what the clock did: the runs it started and the approvals it applied."""
+        builder = self.pages.get("builder")
+        if builder is None:
+            return
+        for item in result.get("ran") or []:
+            builder.log(f"Scheduled: {item.get('flow', 'Workflow')} · {item.get('status', '')}")
+        for note in result.get("notes") or []:
+            builder.log(note)
+        for error in result.get("errors") or []:
+            builder.log(f"Schedule problem: {error}")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -441,6 +476,21 @@ class MainWindow(QMainWindow):
             theme.changed.disconnect(self._on_theme)
         except (RuntimeError, TypeError):
             pass
+        scheduler = getattr(self, "scheduler", None)
+        if scheduler is not None:
+            scheduler.stop()
+        automation = getattr(self, "automation", None)
+        if automation is not None:
+            try:
+                automation.stop()
+            except Exception:                 # a stopped service must not block the close
+                pass
+        manager = getattr(self, "execution_manager", None)
+        if manager is not None:
+            try:
+                manager.close()
+            except Exception:                 # a closed database must not block the close
+                pass
         builder = self.pages.get("builder")
         if builder is not None:
             builder.flush()
@@ -455,6 +505,53 @@ class MainWindow(QMainWindow):
         if name:
             self.setWindowTitle(f"OfficeMind - {name}")
         self.pages["builder"].set_organisation(name)
+
+    def _build_workflow_with_ai(self):
+        """The builder's Build with AI button: use the AI Assistant tab, not a new window."""
+        self.go("assistant")
+        self.pages["assistant"].start_workflow_build()
+
+    def _open_ai_flow(self, flow):
+        """Save the AI-made workflow and show it on the builder canvas."""
+        self.pages["builder"].open_ai_flow(flow)
+        self.go("builder")
+
+    @staticmethod
+    def _start_execution_manager(workspace):
+        """Start the queue, or return None when the workspace cannot hold it."""
+        if workspace is None:
+            return None
+        try:
+            from ..automation.platform import Environment
+            from ..automation.runtime import ExecutionManager
+            return ExecutionManager(workspace, workers=2,
+                                    environment=Environment(workspace).run_values).start()
+        except Exception:                     # noqa: BLE001 - the editor still works
+            return None
+
+    @staticmethod
+    def _start_automation(workspace, manager):
+        """Start the trigger listeners beside the editor, or return None."""
+        if workspace is None:
+            return None
+        try:
+            from ..automation.listeners import AutomationService
+            return AutomationService(workspace, manager).start()
+        except Exception:                     # noqa: BLE001 - the editor still works
+            return None
+
+    def _open_workflow(self, stem: str) -> None:
+        self.go("builder")
+        self.pages["builder"].open_workflow(stem)
+
+    def _open_workflow_by_id(self, flow_id: str) -> None:
+        builder = self.pages.get("builder")
+        if builder is None or builder.library is None:
+            return
+        for flow in builder.library.summaries():
+            if flow.get("id") == flow_id:
+                self._open_workflow(flow["stem"])
+                return
 
     def _open_operation(self, proposal_id: str):
         self.go("actions")

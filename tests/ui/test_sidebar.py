@@ -109,9 +109,9 @@ class SidebarTests(unittest.TestCase):
         logs = self.window.pages["logs"]
         self.window.go("logs")
         self.application.processEvents()
-        self.assertFalse(logs.detail.isHidden())
+        self.assertFalse(logs.detail_panel.isHidden())
         self.assertEqual(
-            logs.row_layout.direction(),
+            logs.body_layout.direction(),
             QBoxLayout.Direction.TopToBottom,
         )
 

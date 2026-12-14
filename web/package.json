@@ -1,0 +1,4 @@
+{"name":"officemind-approvals","private":true,
+ "scripts":{"dev":"next dev","build":"drizzle-kit push && next build","start":"next start","db:push":"drizzle-kit push"},
+ "dependencies":{"next":"^15.3.0","react":"^19.0.0","react-dom":"^19.0.0","drizzle-orm":"^0.44.0","postgres":"^3.4.5"},
+ "devDependencies":{"drizzle-kit":"^0.31.0","typescript":"^5.7.0","@types/node":"^22.0.0","@types/react":"^19.0.0"}}

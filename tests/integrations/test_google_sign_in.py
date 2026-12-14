@@ -129,6 +129,18 @@ class LocalFlowTests(unittest.TestCase):
             flow.run()
         self.assertIn("access_denied", str(caught.exception))
 
+    def test_a_refused_client_says_what_to_check(self):
+        def opener(url):
+            query = parse_qs(urlparse(url).query)
+            with urlopen(f"{query['redirect_uri'][0]}?error=invalid_client"
+                         f"&state={query['state'][0]}", timeout=10) as answer:
+                answer.read()
+
+        flow = GoogleSignIn("cid", opener=opener, requester=FakeRequester(), wait=20)
+        with self.assertRaises(GoogleSignInError) as caught:
+            flow.run()
+        self.assertIn("Desktop app", str(caught.exception))
+
     def test_a_cancelled_sign_in_returns_nothing(self):
         flow = GoogleSignIn("cid", opener=lambda url: None, requester=FakeRequester(), wait=20)
         flow.start()

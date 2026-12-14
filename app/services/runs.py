@@ -23,8 +23,13 @@ class RunStore:
         self.store = RecordStore(workspace, "runs")
 
     def start(self, flow: dict, mode: str) -> dict:
+        # The flow is kept with the run so a failed run can be retried later, after
+        # the workflow file has changed or gone.
+        payload = {"id": flow.get("id", ""), "name": flow.get("name", ""),
+                   "nodes": flow.get("nodes") or [], "edges": flow.get("edges") or []}
         record = {"id": new_id("run"), "flow_id": flow["id"], "flow": flow.get("name", ""), "mode": mode,
-                  "status": "running", "started": now_iso(), "finished": "", "steps": []}
+                  "status": "running", "started": now_iso(), "finished": "", "steps": [],
+                  "payload": payload}
         return self.store.put(record)
 
     def save(self, record: dict) -> dict:

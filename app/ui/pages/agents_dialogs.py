@@ -5,12 +5,14 @@ import json
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+    QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QVBoxLayout, QStackedWidget, QPushButton,
     QTabWidget, QWidget,
 )
 
-from ...agents.channels import SECRET_NAMES, ChannelConfig
+from ...agents.channels import (SECRET_NAMES, ChannelConfig, ChannelSecrets, MAIL_PROVIDERS,
+                                provider_names)
 from ...agents.routines import KINDS, ai_routines, external_steps
 from ...agents.store import CHANNELS, OrgStore, ValidationError
 from ...agents.workflows import TEMPLATES, WorkflowError, validate_workflows, template_for
@@ -79,7 +81,10 @@ class RoutinesEditor(QWidget):
 
     # ---- building
     def add_routine(self, routine: dict | None = None) -> None:
-        routine = routine or {}
+        # Older flows and some AI plans keep a routine as one plain line of text.
+        if isinstance(routine, str):
+            routine = {"name": routine}
+        routine = routine if isinstance(routine, dict) else {}
         card = QWidget()
         box = QVBoxLayout(card)
         box.setContentsMargins(0, 0, 0, 0)
@@ -110,7 +115,9 @@ class RoutinesEditor(QWidget):
         self._emit()
 
     def _add_step(self, entry: dict, step: dict | None = None) -> None:
-        step = step or {}
+        if isinstance(step, str):
+            step = {"text": step}
+        step = step if isinstance(step, dict) else {}
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
@@ -325,18 +332,34 @@ class WorkflowDialog(QDialog):
 class ChannelsDialog(QDialog):
     """Email and messaging (WhatsApp, SMS, Telegram or any custom API) settings. Passwords/tokens go to the secure store."""
 
-    def __init__(self, store: OrgStore, parent=None):
+    def __init__(self, store: OrgStore, parent=None, workspace=None):
         super().__init__(parent)
         self.store = store
-        self.cfg = ChannelConfig.load(store)
+        # Inside a project the passwords live in the project (encrypted) and travel in its backup.
+        self.workspace = workspace
+        self.project_secrets = ChannelSecrets(workspace) if workspace is not None else None
+        self.cfg = ChannelConfig.load(store, workspace=workspace)
         self.setWindowTitle("Channels")
-        self.setMinimumSize(520, 460)
+        self.setMinimumSize(540, 520)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.fields: dict[str, QLineEdit] = {}
 
         email_out = QWidget()
         email_out_form = QFormLayout(email_out)
+        self.provider = QComboBox()
+        self.provider.addItem("Choose your mail service", "")
+        for name in provider_names():
+            self.provider.addItem(name, name)
+        if self.cfg.mail_provider:
+            self.provider.setCurrentIndex(max(0, self.provider.findData(self.cfg.mail_provider)))
+        self.provider.currentIndexChanged.connect(self._provider_changed)
+        email_out_form.addRow("Mail service", self.provider)
+        self.provider_help = QLabel("")
+        self.provider_help.setWordWrap(True)
+        self.provider_help.setObjectName("Caption")
+        email_out_form.addRow("", self.provider_help)
+        self._show_provider_help(self.cfg.mail_provider)
         email_out_form.addRow("SMTP server", self._field("smtp_host"))
         email_out_form.addRow("SMTP user", self._field("smtp_user"))
         email_out_form.addRow("Send mail as", self._field("mail_from"))
@@ -355,6 +378,15 @@ class ChannelsDialog(QDialog):
         email_in = QWidget()
         email_in_form = QFormLayout(email_in)
         email_in_form.addRow("IMAP server", self._field("imap_host"))
+        self.imap_port = QSpinBox()
+        self.imap_port.setRange(1, 65535)
+        self.imap_port.setValue(self.cfg.imap_port)
+        email_in_form.addRow("IMAP port", self.imap_port)
+        self.imap_security = QComboBox()
+        self.imap_security.addItems(["ssl", "starttls", "none"])
+        self.imap_security.setCurrentText(self.cfg.imap_security)
+        email_in_form.addRow("IMAP security", self.imap_security)
+        email_in_form.addRow("Mailbox folder", self._field("imap_folder"))
         email_in_form.addRow("IMAP user (the agents' mailbox)",
                              self._field("imap_user"))
         self._secret_field(email_in_form, "imap_password", "IMAP password")
@@ -385,10 +417,14 @@ class ChannelsDialog(QDialog):
         self._secret_field(whatsapp_form, "whatsapp_verify_token", "WhatsApp verify token")
         self.tabs.addTab(whatsapp, "3. Messaging")
 
-        note = QLabel("Secrets are stored in Windows Credential Manager (or set the matching "
-                      "OFFICEMIND_* environment variable). Restart the service after changing channels. "
-                      "Meta must reach the webhook over HTTPS: expose it through a reverse proxy or "
-                      "tunnel, never by opening the listen address to the internet directly.")
+        note = QLabel(
+            "One mailbox sets up both sending (SMTP) and receiving (IMAP); Gmail, Google "
+            "Workspace, Outlook, Yahoo, iCloud, Zoho, Fastmail, Proton Bridge and any own server "
+            "are supported. Passwords are kept in this project, encrypted with the project key, "
+            "so a project backup carries them. Outside a project they fall back to Windows "
+            "Credential Manager. Restart the service after changing channels. Meta must reach "
+            "the webhook over HTTPS: expose it through a reverse proxy or tunnel, never by "
+            "opening the listen address to the internet directly.")
         note.setWordWrap(True)
         root = QVBoxLayout(self)
         root.addWidget(self.tabs, 1)
@@ -399,6 +435,27 @@ class ChannelsDialog(QDialog):
         edit = QLineEdit(str(getattr(self.cfg, key)))
         self.fields[key] = edit
         return edit
+
+    def _show_provider_help(self, name: str) -> None:
+        self.provider_help.setText((MAIL_PROVIDERS.get(name) or {}).get("help", ""))
+        self.provider_help.setVisible(bool(name))
+
+    def _provider_changed(self, _index: int) -> None:
+        """Fill the servers for the chosen mail service; every field stays editable."""
+        name = self.provider.currentData() or ""
+        self._show_provider_help(name)
+        preset = MAIL_PROVIDERS.get(name) or {}
+        for key in ("smtp_host", "imap_host"):
+            if preset.get(key) and key in self.fields:
+                self.fields[key].setText(preset[key])
+        if preset.get("smtp_port"):
+            self.smtp_port.setValue(int(preset["smtp_port"]))
+        if preset.get("smtp_security"):
+            self.security.setCurrentText(preset["smtp_security"])
+        if preset.get("imap_port"):
+            self.imap_port.setValue(int(preset["imap_port"]))
+        if preset.get("imap_security"):
+            self.imap_security.setCurrentText(preset["imap_security"])
 
     def _secret_field(self, form: QFormLayout, key: str, caption: str) -> None:
         edit = QLineEdit()
@@ -413,20 +470,38 @@ class ChannelsDialog(QDialog):
         for key, edit in self.fields.items():
             setattr(cfg, key, edit.text().strip())
         cfg.smtp_port, cfg.smtp_security = self.smtp_port.value(), self.security.currentText()
+        cfg.imap_port, cfg.imap_security = self.imap_port.value(), self.imap_security.currentText()
+        cfg.mail_provider = self.provider.currentData() or ""
         cfg.webhook_port, cfg.require_mail_auth = self.webhook_port.value(), self.require_auth.isChecked()
         cfg.messaging_integration_id = self.messaging.currentData() or ""
         cfg.save(self.store)
-        failed = []
-        from ...services.credentials import save_provider_key
-        for key, edit in self.secret_fields.items():
-            if edit.text():
+        entered = {key: edit.text().strip() for key, edit in self.secret_fields.items() if edit.text()}
+        if self.project_secrets is not None:
+            # In the project: encrypted with the project key and inside its backup.
+            if entered:
+                self.project_secrets.save(entered)
+            cfg.secrets.update(self.project_secrets.all())
+        elif entered:
+            failed = []
+            from ...services.credentials import save_provider_key
+            for key, value in entered.items():
                 try:
-                    save_provider_key(SECRET_NAMES[key], edit.text())
+                    save_provider_key(SECRET_NAMES[key], value)
+                    cfg.secrets[key] = value
                 except (OSError, ValueError):
                     failed.append(SECRET_NAMES[key])
-        if failed:
-            QMessageBox.information(
-                self, "Secrets not saved",
-                "Secure storage isn't available here. Set these environment variables instead: "
-                + ", ".join(failed))
+            if failed:
+                QMessageBox.information(
+                    self, "Secrets not saved",
+                    "Secure storage isn't available here. Set these environment variables instead: "
+                    + ", ".join(failed))
+        problems = cfg.mail_problems()
+        if problems and (entered or cfg.mail_provider):
+            QMessageBox.information(self, "Mail is not ready yet", "\n• ".join([""] + problems))
+        # A ready mailbox or WhatsApp number becomes a workflow node straight away.
+        try:
+            from ..integration_hub import get_hub
+            get_hub().refresh_channels()
+        except Exception:            # the dialog also works without a running window (tests)
+            pass
         super().accept()

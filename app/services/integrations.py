@@ -64,6 +64,19 @@ _EXTRA = Field("extra", "Extra settings (JSON, optional)", "multiline",
 _AUTH_OPTIONS = ("None", "Bearer token", "Basic", "API key")
 
 
+def _google_fields(extra=()) -> tuple:
+    """Sign-in fields shared by the Google integrations (OAuth with a desktop client)."""
+    return (
+        Field("client_id", "Google client ID",
+              placeholder="…apps.googleusercontent.com"),
+        Field("client_secret", "Google client secret", "password"),
+        Field("sign_in", "Sign in with Google", "signin"),
+        Field("token", "Access token (filled by the button)", "password"),
+        Field("refresh_token", "Refresh token (filled by the button)", "password"),
+        *extra, _EXTRA,
+    )
+
+
 def _auth_fields(options=_AUTH_OPTIONS) -> tuple:
     out = [Field("auth", "Authentication", "select", options=options)]
     if "Bearer token" in options:
@@ -233,8 +246,11 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
     ),
     IntegrationType(
         "AI provider", "AI",
-        "Any AI model service: Claude, ChatGPT / OpenAI, Groq, Gemini, Ollama, OpenRouter, "
-        "Mistral, DeepSeek or your own server. Agents and the assistant use it for replies.",
+        "Any AI model service with an HTTP API: Claude, ChatGPT / OpenAI, Groq, Gemini, "
+        "NVIDIA, Ollama, OpenRouter, Mistral, DeepSeek or your own server. Paste the base "
+        "address or the full request address; fields the service needs in its own way "
+        "(temperature, reasoning_effort) go in the extra request body. Agents and the "
+        "assistant use it for replies.",
         (
             Field("api_format", "API style", "select",
                   options=("OpenAI-compatible", "Anthropic Messages", "Google Gemini", "Ollama")),
@@ -249,6 +265,9 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
             Field("max_tokens", "Max reply tokens (optional)", placeholder="1024"),
             Field("headers", "Extra headers (JSON, optional)", "multiline",
                   '{\n  "X-Org": "my-org"\n}', json=True),
+            Field("body", "Extra request body (JSON, optional)", "multiline",
+                  '{\n  "temperature": 1,\n  "top_p": 1,\n  "reasoning_effort": "high"\n}',
+                  json=True),
             _EXTRA,
         ),
         ("Generate text",),
@@ -292,6 +311,68 @@ INTEGRATION_TYPES: dict[str, IntegrationType] = {t.name: t for t in (
             _EXTRA,
         ),
         ("Read a range", "Add a row", "List the tabs"),
+    ),
+    IntegrationType(
+        "Gmail", "Email",
+        "Send, read and search email in a Gmail account. Sign in with Google once, then "
+        "choose this connection in a Gmail workflow step.",
+        _google_fields((Field("email", "Account email (optional)"),)),
+        ("Send email", "Read emails", "Search emails"),
+    ),
+    IntegrationType(
+        "Google Calendar", "Calendar",
+        "Create, update, delete and list events in a Google Calendar. Sign in with Google once.",
+        _google_fields((Field("calendar_id", "Default calendar", placeholder="primary"),)),
+        ("Create event", "Update event", "Delete event", "List events"),
+    ),
+    IntegrationType(
+        "Google Drive", "Files",
+        "Upload, download and search files in Google Drive. Sign in with Google once.",
+        _google_fields(),
+        ("Upload file", "Download file", "Search files"),
+    ),
+    IntegrationType(
+        "Telegram", "Messaging",
+        "Send messages with a Telegram bot. Create the bot in Telegram with BotFather, "
+        "then paste its token.",
+        (
+            Field("bot_token", "Bot token", "password", "123456:ABC-DEF…", required=True),
+            Field("chat_id", "Default chat ID (optional)", placeholder="123456789"),
+            _EXTRA,
+        ),
+        ("Send message", "Get updates"),
+    ),
+    IntegrationType(
+        "Slack", "Messaging",
+        "Post messages and read channels with a Slack bot. Add the bot token from "
+        "your Slack app, then invite the bot to the channels it works in.",
+        (
+            Field("token", "Bot token", "password", "xoxb-…", required=True),
+            Field("default_channel", "Default channel (optional)", placeholder="#general"),
+            _EXTRA,
+        ),
+        ("Send message", "List channels"),
+    ),
+    IntegrationType(
+        "GitHub", "APIs",
+        "Create and read issues with a GitHub personal access token.",
+        (
+            Field("token", "Personal access token", "password", "ghp_…", required=True),
+            Field("owner", "Default owner (optional)", placeholder="octocat"),
+            Field("repo", "Default repository (optional)", placeholder="hello-world"),
+            _EXTRA,
+        ),
+        ("Create issue", "List issues", "Comment on an issue"),
+    ),
+    IntegrationType(
+        "Notion", "APIs",
+        "Create pages, query databases and search with a Notion integration token. "
+        "Share the pages or database with the integration first.",
+        (
+            Field("token", "Integration token", "password", "secret_…", required=True),
+            _EXTRA,
+        ),
+        ("Create page", "Query database", "Search"),
     ),
     IntegrationType(
         "Custom", "Custom",
@@ -683,8 +764,38 @@ def plugin_as_integration(plugin) -> Integration:
         actions=plugin.actions, dynamic=True)
 
 
-def sync_catalog(custom_records, installed_keys) -> None:
-    """Make installed plugins and custom integrations available as workflow nodes."""
+# Nodes that come from the project's own channels (Settings -> Channels). They exist only
+# while the channel is ready, and each action runs through that channel with no extra key.
+CHANNEL_NODE_KEYS = ("project_email", "project_whatsapp")
+
+
+def channel_nodes(config) -> list[Integration]:
+    """Workflow nodes for a ready mailbox and a ready WhatsApp number."""
+    out: list[Integration] = []
+    can_send = bool(config is not None and getattr(config, "can_send_email", False))
+    can_read = bool(config is not None and getattr(config, "can_receive_email", False))
+    if can_send and can_read:
+        name = getattr(config, "mail_provider", "") or "Project mailbox"
+        actions = ("Send email", "Read mailbox") if can_send else ("Read mailbox",)
+        out.append(Integration(
+            "project_email", name, "Custom",
+            "Send and read mail from the project mailbox",
+            "#60a5fa", "", glyph="mail", trigger=False, outputs=("",),
+            kind="Project email", url=getattr(config, "imap_user", "") or name,
+            actions=actions, dynamic=True))
+    if getattr(config, "can_use_whatsapp", False) or getattr(config, "can_use_custom_messaging", False):
+        name = "WhatsApp" if getattr(config, "can_use_whatsapp", False) else "Messages"
+        out.append(Integration(
+            "project_whatsapp", name, "Custom",
+            "Send a message through the project's messaging channel",
+            "#34d399", "", glyph="send", trigger=False, outputs=("",),
+            kind="Project messaging", url=getattr(config, "whatsapp_phone_id", "") or name,
+            actions=("Send message",), dynamic=True))
+    return out
+
+
+def sync_catalog(custom_records, installed_keys, channel_config=None) -> None:
+    """Make installed plugins, custom integrations and ready channels workflow nodes."""
     for key in [k for k, item in CATALOG.items() if item.dynamic]:
         del CATALOG[key]
     for plugin in ONLINE_PLUGINS:
@@ -695,4 +806,6 @@ def sync_catalog(custom_records, installed_keys) -> None:
     from . import ai
     from ..agents import channels
     ai.register_providers(custom_records)
-    channels.register_messaging(custom_records)
+    channels.register_messaging(custom_records)          # first: a custom chat channel counts
+    for node in channel_nodes(channel_config):
+        CATALOG[node.key] = node

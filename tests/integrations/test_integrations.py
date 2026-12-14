@@ -201,6 +201,41 @@ class CatalogSyncTests(unittest.TestCase):
     def test_outgoing_webhook_action(self):
         self.assertEqual(actions_for("Webhook", {"direction": "Outgoing (action)"}), ("Send event",))
 
+    def test_a_ready_mailbox_and_whatsapp_become_nodes(self):
+        class Config:
+            mail_provider = "Gmail"
+            imap_user = "office@acme.test"
+            whatsapp_phone_id = "123"
+            can_send_email = True
+            can_receive_email = True
+            can_use_whatsapp = True
+            can_use_custom_messaging = False
+
+        from app.services import node_config
+        sync_catalog([], set(), channel_config=Config())
+        self.assertIn("project_email", CATALOG)
+        self.assertEqual(CATALOG["project_email"].name, "Gmail")
+        self.assertEqual(CATALOG["project_email"].actions, ("Send email", "Read mailbox"))
+        self.assertEqual(node_config.profile_for("project_email"), "channel_email")
+        self.assertEqual(node_config.default_config("project_email")["action"], "Send email")
+        self.assertIn("project_whatsapp", CATALOG)
+        self.assertEqual(CATALOG["project_whatsapp"].actions, ("Send message",))
+        self.assertEqual(node_config.profile_for("project_whatsapp"), "channel_message")
+
+    def test_no_channel_nodes_without_a_ready_channel(self):
+        class Config:
+            mail_provider = "Gmail"
+            imap_user = "office@acme.test"
+            whatsapp_phone_id = ""
+            can_send_email = True
+            can_receive_email = False
+            can_use_whatsapp = False
+            can_use_custom_messaging = False
+
+        sync_catalog([], set(), channel_config=Config())
+        self.assertNotIn("project_email", CATALOG)
+        self.assertNotIn("project_whatsapp", CATALOG)
+
 
 if __name__ == "__main__":
     unittest.main()

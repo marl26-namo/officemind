@@ -87,7 +87,11 @@ def validate(flow: object) -> dict:
     """Check the structure and return the flow, or raise ``FlowError``."""
     if not isinstance(flow, dict) or flow.get("format") != FLOW_FORMAT:
         raise FlowError("This is not an OfficeMind workflow.")
-    if int(flow.get("version", 0)) > FLOW_VERSION:
+    try:
+        version = int(flow.get("version", 0))
+    except (TypeError, ValueError):
+        raise FlowError("The workflow version is not valid.") from None
+    if version > FLOW_VERSION:
         raise FlowError("This workflow was made by a newer version of OfficeMind.")
     nodes, edges = flow.get("nodes"), flow.get("edges")
     if not isinstance(nodes, list) or not isinstance(edges, list):

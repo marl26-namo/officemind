@@ -184,17 +184,37 @@ class ApprovalTests(Base):
         self.say(self.sec, "help", external_id="m1")
         self.assertEqual(len(self.store.list_outbox()), before + 1)
 
-    def test_employee_without_agent_still_can_approve_but_gets_told(self):
+    def test_employee_without_agent_gets_no_reply(self):
+        before = len(self.store.list_outbox())
         self.say(self.john1, "I need leave tomorrow")
-        self.assertIn("don't have an assistant", self.store.list_outbox()[0]["body"])
+        self.assertEqual(len(self.store.list_outbox()), before)
 
-    def test_disabled_workflow_is_refused(self):
+    def test_sender_is_checked_against_its_agent(self):
+        # A stranger, and an employee with no agent: both stay silent.
+        before = len(self.store.list_outbox())
+        self.engine.handle_inbound(Inbound("email", "nobody@evil.test", "leave tomorrow"))
+        self.store.set_agent_enabled(self.store.agent_for(self.sec)["id"], False)
+        self.say(self.sec, "leave tomorrow")
+        self.assertEqual(len(self.store.list_outbox()), before)
+
+    def test_a_disabled_workflow_does_nothing(self):
         agent = self.store.agent_for(self.sec)
         flows = agent["workflows"]
         next(w for w in flows if w["id"] == "leave_request")["enabled"] = False
         self.store.set_workflows(agent["id"], flows)
+        before = len(self.store.list_outbox())
         self.say(self.sec, "leave tomorrow")
-        self.assertIn("not set up", self.store.list_outbox()[0]["body"])
+        self.assertEqual(len(self.store.list_outbox()), before)
+
+    def test_the_workflow_is_chosen_by_keywords_and_subject(self):
+        agent = self.store.agent_for(self.sec)
+        flows = validate_workflows(agent["workflows"] + [{
+            "id": "supplier_report", "name": "Supplier report", "intent": "custom",
+            "keywords": ["supplier report"],
+            "steps": [{"type": "notify", "to": "requester", "text": "{code} report noted"}]}])
+        self.store.set_workflows(agent["id"], flows)
+        self.say(self.sec, "please send it", subject="Supplier report for December")
+        self.assertEqual(self.store.list_requests()[0]["workflow_id"], "supplier_report")
 
     def test_cancel_and_status(self):
         self.say(self.sec, "leave tomorrow")

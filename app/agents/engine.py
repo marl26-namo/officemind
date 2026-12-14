@@ -52,6 +52,7 @@ class Engine:
                  classifier: Callable[[str], Intent | None] | None = None):
         self.store = store
         self.classifier = classifier
+        self.calendar = None            # (employee_id, text) -> reply
         self._lock = threading.RLock()
 
     # ================================================================ public API
@@ -63,8 +64,14 @@ class Engine:
             if sender is None:  # never reply to strangers: avoids spam and backscatter
                 self.store.audit("system", "unknown_sender", detail=f"{msg.channel}:{msg.sender}")
                 return
+            agent = self.store.agent_for(sender["id"])
+            if agent is None or not agent["enabled"]:
+                # The address belongs to no employee with an agent: stay silent.
+                self.store.audit("system", "no_agent_for_sender",
+                                 detail=f"{msg.channel}:{msg.sender}")
+                return
             try:
-                self._handle(sender, msg)
+                self._handle(sender, agent, msg)
             except Exception as exc:  # keep the service alive; tell the person plainly
                 self.store.audit("system", "engine_error", detail=repr(exc))
                 self._reply(msg, "Sorry, something went wrong on my side. Your admin has been "
@@ -116,18 +123,16 @@ class Engine:
             return count
 
     # ================================================================ message handling
-    def _handle(self, sender: dict[str, Any], msg: Inbound) -> None:
+    def _handle(self, sender: dict[str, Any], agent: dict[str, Any], msg: Inbound) -> None:
         text = msg.text.strip()
+        from ..services.doc_calendar import TRIGGER
+        if self.calendar is not None and TRIGGER.search(text):
+            self._reply(msg, self.calendar(sender["id"], text))
+            return
         pending = self.store.list_requests("pending", approver_id=sender["id"])
         decision = parse_decision(text)
         if decision and (pending or decision["request_id"]):
             self._handle_decision(sender, msg, decision, pending)
-            return
-
-        agent = self.store.agent_for(sender["id"])
-        if not agent or not agent["enabled"]:
-            self._reply(msg, "You don't have an assistant set up yet. Ask your administrator to "
-                             "create one for your position.")
             return
 
         conv = self.store.get_conversation(sender["id"])
@@ -142,9 +147,17 @@ class Engine:
         if intent.name == "unknown":
             intent = self._custom_intent(agent, text) or (
                 self.classifier(text) if self.classifier else None) or intent
-        if intent.name == "help" or intent.name == "unknown":
-            self._reply(msg, HELP if intent.name == "help" else
-                        "I didn't quite understand that.\n\n" + HELP)
+        if intent.name == "help":
+            self._reply(msg, HELP)
+        elif intent.name == "unknown":
+            # The subject may name the work: the workflow's keywords decide.
+            wf = self._responsible_workflow(agent, intent, msg)
+            if wf is not None and wf.get("intent") == "custom":
+                self._start(sender, agent, msg, Intent("custom", {
+                    "workflow_id": wf["id"], "title": text.splitlines()[0][:120] or msg.subject[:120]}))
+            else:
+                # No workflow owns these words: only record them, do not act.
+                self.store.audit(sender["name"], "no_workflow", detail=text[:120])
         elif intent.name == "balance":
             self._reply(msg, self._balance_text(sender))
         elif intent.name == "status":
@@ -252,13 +265,30 @@ class Engine:
                 return Intent("custom", {"workflow_id": wf["id"], "title": text.splitlines()[0][:120]})
         return None
 
+    def _responsible_workflow(self, agent, intent: Intent, msg: Inbound) -> dict | None:
+        """The enabled workflow of this agent that owns the message, or None.
+
+        The intent comes first. Then the workflow's own keywords and name are checked
+        against the subject and the body, so a custom workflow can claim its work.
+        """
+        enabled = [w for w in agent.get("workflows") or [] if w.get("enabled")]
+        for wf in enabled:
+            if wf.get("intent") == intent.name and (
+                    intent.name != "custom" or wf.get("id") == intent.data.get("workflow_id")):
+                return wf
+        words = f"{msg.subject} {msg.text}".lower()
+        for wf in enabled:
+            names = [str(k).lower() for k in wf.get("keywords") or []]
+            names.append(str(wf.get("name") or "").lower())
+            if any(name and name in words for name in names):
+                return wf
+        return None
+
     def _start(self, sender, agent, msg, intent: Intent) -> None:
-        wf = next((w for w in agent["workflows"]
-                   if w["enabled"] and w["intent"] == intent.name
-                   and (intent.name != "custom" or w["id"] == intent.data.get("workflow_id"))), None)
+        wf = self._responsible_workflow(agent, intent, msg)
         if wf is None:
-            self._reply(msg, "I'm not set up to handle that for you. Ask your administrator to "
-                             "enable it on your assistant.")
+            # No workflow is responsible for this message: do not act.
+            self.store.audit(sender["name"], "no_workflow", detail=(msg.subject or msg.text)[:120])
             return
         kind = {"leave_request": "leave", "forward_message": "forward",
                 "document_approval": "document", "transaction_approval": "transaction"}.get(

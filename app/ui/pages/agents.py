@@ -15,7 +15,7 @@ from ...agents.runtime import AgentRuntime
 from ...agents.store import OrgStore, ValidationError
 from ..responsive import PageMargins
 from ..widgets import Badge, Card, IconButton, PageHeader, Toggle, label, scrolled
-from .agents_dialogs import AgentSetupDialog, ChannelsDialog, EmployeeDialog
+from .agents_dialogs import AgentSetupDialog, EmployeeDialog
 
 STATUS_TONE = {"approved": "ok", "pending": "warn", "collecting": "info",
                "rejected": "err", "cancelled": "neutral", "stalled": "err"}
@@ -46,6 +46,7 @@ class AgentsPage(QWidget):
                  workspace=None):
         super().__init__()
         self.settings = settings  # kept for backwards compatibility; data now lives in the store
+        self.workspace = workspace
         if store is None:
             # Inside a workspace the staff data sits in its agents/ folder, so a backup carries it.
             store = OrgStore(workspace.folder("agents") / "agents.db" if workspace
@@ -71,11 +72,8 @@ class AgentsPage(QWidget):
         self.service_badge = Badge("Stopped", "neutral")
         row.addWidget(self.service_badge)
         row.addStretch()
-        channels_btn = IconButton("settings", "Channels", "outline", 14)
-        channels_btn.clicked.connect(self._open_channels)
         self.service_btn = IconButton("play", "Start service", "primary", 14)
         self.service_btn.clicked.connect(self._toggle_service)
-        row.addWidget(channels_btn)
         row.addWidget(self.service_btn)
         service.body.addLayout(row)
         self.service_note = label("", "caption", True)
@@ -169,7 +167,7 @@ class AgentsPage(QWidget):
         running = bool(self.runtime and self.runtime.status["running"])
         self.service_badge.set_tone("ok" if running else "neutral", "Running" if running else "Stopped")
         self.service_btn.setText("Stop service" if running else "Start service")
-        cfg = channels.ChannelConfig.load(self.store)
+        cfg = channels.ChannelConfig.load(self.store, workspace=self.workspace)
         parts = [f"Email in: {'on' if cfg.can_receive_email else 'not set'}",
                  f"Email out: {'on' if cfg.can_send_email else 'not set'}",
                  f"Messaging: {'on' if cfg.can_message else 'not set'}"]
@@ -178,23 +176,25 @@ class AgentsPage(QWidget):
             parts.append(f"sent {st['sent']}, failed {st['failed']}")
             if st["last_error"]:
                 parts.append(f"last error: {st['last_error']}")
-        self.service_note.setText("  |  ".join(parts) + ". The service must be running for agents to "
-                                  "answer messages and for queued messages to be delivered.")
+        self.service_note.setText("  |  ".join(parts) + ". Email and WhatsApp are set under "
+                                  "Settings → Channels. The service must be running for agents "
+                                  "to answer messages and for queued messages to be delivered.")
 
     def _toggle_service(self):
         if self.runtime and self.runtime.status["running"]:
             self.runtime.stop()
         else:
             try:
-                self.runtime = AgentRuntime(self.store, channels.ChannelConfig.load(self.store), self.engine)
+                cfg = channels.ChannelConfig.load(self.store, workspace=self.workspace)
+                if self.workspace is not None:
+                    from ...services import doc_calendar
+                    self.engine.calendar = lambda who, text: doc_calendar.prompt(
+                        self.workspace, who, text)
+                self.runtime = AgentRuntime(self.store, cfg, self.engine)
                 self.runtime.start()
             except OSError as exc:
                 QMessageBox.warning(self, "Couldn't start the service", str(exc))
                 self.runtime = None
-        self._render_service()
-
-    def _open_channels(self):
-        ChannelsDialog(self.store, self).exec()
         self._render_service()
 
     # ------------------------------------------------------------ staff
